@@ -94,3 +94,11 @@ test('automatic ports face the tank after mirroring both devices', () => {
     assert.equal(card._drawnModel.components.fm.ports.supply.direction, 'right');
   }
 });
+
+test('pinned valve positions and independently moved sources survive routing', () => {
+  for (const typ of types) for (const mode of modes) {
+    const cfg = setup(typ, 'sole', mode, 50, 0);
+    move(cfg, 'valve', 243, mode === 'ruecklauf' ? 250 : 126, true);
+    move(cfg, 'heat-source', 520, 404, true);
+  }
+});

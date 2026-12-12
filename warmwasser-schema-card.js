@@ -901,9 +901,9 @@ function layoutDiagramModel(c) {
     if (!best || (longReturn === best.longReturn ? score < best.score : !longReturn)) best = { model, score, longReturn };
   };
   const preferred = layoutVariant(c, parsed, {});
-  if (preferred.components.wp && !parsed.components.valve && !Object.keys(parsed.ports).length &&
+  if (preferred.components.wp && !Object.keys(parsed.ports).length &&
       preferred.fmLeft === preferred.wpLeft) {
-    for (const plan of layoutPlans(preferred)) evaluate(layoutVariant(c, parsed, { plan }));
+    for (const plan of layoutPlans(preferred, parsed.components.valve)) evaluate(layoutVariant(c, parsed, { plan }));
   }
   if (!best || best.longReturn) evaluate(preferred);
   const hot = preferred.components[c.typ === 'getrennt' ? 'hot-tank' : 'tank'];
@@ -1070,7 +1070,7 @@ function layoutVariant(c, parsed, flip) {
 
 // Lay out parallel runs between the tank stubs and the pump. Work in
 // distances from the tank face so the same plans apply on either side.
-function* layoutPlans(model) {
+function* layoutPlans(model, pinned) {
   const { components: parts, connections: edges } = model;
   const at = ref => diagramPort(model, ref);
   const upper = at(edges['wp-upper-return'].from), lower = at(edges['wp-lower-return'].from);
@@ -1082,7 +1082,7 @@ function* layoutPlans(model) {
   const split = !!parts['hot-tank'], width = D(outlet.x);
   // 14 clears the painted obstacle with the router's 13-unit padding.
   // Reserve the valve body and both escape leads (18 and 16).
-  const min = Math.max(22, ...Object.values(parts).filter(b => b.parent && /-heater$/.test(b.id))
+  const min = Math.max(22, D(lower.x) + 22, ...Object.values(parts).filter(b => b.parent && /-heater$/.test(b.id))
     .flatMap(b => b.routingAreas.map(r => D(b.origin.x + r.x + (sign > 0 ? r.width : 0)) + 14)));
   const max = width - 34 - valve.bounds.width - 14;
   // In a wide gap prefer the normal straight valve feed, also when mirrored.
@@ -1092,7 +1092,7 @@ function* layoutPlans(model) {
   // valve height and the preferred tee distance as well as the lateral gap.
   for (const spread of [false, true]) {
     const lane = spread ? Math.min(max, min + 8) : min;
-    const center = Math.min(max + 48, lane + (spread ? 48 : 55), tight ? D(fm.x) - 48 : Infinity);
+    const center = pinned ? D(at('valve.upper').x) : Math.min(max + 48, lane + (spread ? 48 : 55), tight ? D(fm.x) - 48 : Infinity);
     let vy = forward ? Math.max(supply.y + 32, fm.y + 12, upper.y - (tight ? 28 : spread ? 32 : 37)) : valve.baseOrigin.y + valve.bounds.height / 2 + lower.y - model.geometry.bu + (spread ? 8 : 0);
     // At low splits there is no crossing room above the valve. Pass
     // above the FM feed if its horizontal legs leave room for both bridges.
@@ -1101,6 +1101,7 @@ function* layoutPlans(model) {
     const y = above ? aboveY
       : Math.max(tight ? supply.y : fm.y, supply.y + 20);
     if (tight && !above) vy = y + 34;
+    if (pinned) vy = at('valve.wp').y;
     const bend = D(fm.x) - (tight ? 20 : 28);
     const tankEnd = at(edges['fm-return'].to);
     const guides = {
@@ -1805,7 +1806,9 @@ function routeDiagramConnections(model, ids, options = {}) {
     if (!resolved[0].direction || !resolved.at(-1).direction) { result[id] = { status:'unsupported', reason:'direction-required' }; continue; }
     if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).length) { result[id] = { status:'failed', code:'invalid-options' }; continue; }
     if (model.routingScope && !(model.layoutRouting ? model.routingScope.layoutFm : model.routingScope.fm)) { result[id] = { status:'unsupported', reason:'unsupported-configuration' }; continue; }
-    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: !!model.layoutGuides, vias: model.layoutGuides?.[id] || resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
+    const displacedSource = sourceIds.includes(id) && resolved[0].x !== resolved.at(-1).x;
+    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: !!model.layoutGuides && !displacedSource,
+      vias: model.layoutGuides?.[id] || resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
     if (routed.status !== 'routed') { result[id] = routed; continue; }
     const role = resolved[0].role === 'supply' && resolved.at(-1).role === 'supply' ? 'supply' : 'neutral';
     const nodes = resolved.map(p => ({ ref:p.ref, x:p.x, y:p.y }));
@@ -1815,6 +1818,14 @@ function routeDiagramConnections(model, ids, options = {}) {
       ...(model.layoutRouting ? { endpoints: { from: resolved[0], to: resolved.at(-1), vias: resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })) } } : {}) });
   }
   if (candidates.length) {
+    // A displaced source can require an extra bend outside the space
+    // between pump and source. Route that pair together, then validate
+    // it against the complete primary batch.
+    const source = candidates.filter(c => sourceIds.includes(c.id));
+    if (model.layoutGuides && source.length === 2 && source.some(c => c.endpoints.from.x !== c.endpoints.to.x)) {
+      const pair = sequentialLayoutRoutes(source, obstacles);
+      if (pair) for (const c of source) c.points = pair.routes[c.id].points;
+    }
     let compiled = compilePipeRoutes(model.layoutRouting ? candidates.map(({ endpoints, ...route }) => route) : candidates, { radius:8, bridgeRadius:6, halfWidth:5, obstacles });
     // Experimental layouts only: independently routed pipes may share a
     // channel. Retry in sequence with earlier pipes as obstacles.
