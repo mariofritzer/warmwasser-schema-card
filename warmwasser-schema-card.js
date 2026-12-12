@@ -881,18 +881,20 @@ function layoutDiagramModel(c) {
     const routes = routeDiagramConnections(model, routingIds);
     const bad = Object.values(routes).find((r) => r.status !== 'routed');
     if (bad) { failure ??= bad.code || bad.reason; return; }
-    let length = 0;
+    let length = 0, longReturn = false;
     for (const r of Object.values(routes)) {
       let own = 0;
       for (let i = 1; i < r.points.length; i++) own += Math.abs(r.points[i].x - r.points[i - 1].x) + Math.abs(r.points[i].y - r.points[i - 1].y);
       // A pipe around other components is no readable arrangement (checked
       // with the valve in the supply, where the room between valve and tanks is short).
       const a = r.points[0], b = r.points.at(-1);
-      if (model.connections['wp-valve-supply'] && own > Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + 400) { failure ??= 'detour'; return; }
+      const excess = own - Math.abs(a.x - b.x) - Math.abs(a.y - b.y);
+      if (r === routes['fm-return'] && excess > 400) longReturn = true;
+      if (model.connections['wp-valve-supply'] && excess > 400) { failure ??= 'detour'; return; }
       length += own;
     }
     model.layoutRoutes = routes;   // reused by the renderer
-    if (!best || length < best.length) best = { model, length };
+    if (!best || length < best.length) best = { model, length, longReturn };
   };
   const preferred = layoutVariant(c, parsed, {});
   evaluate(preferred);
@@ -904,6 +906,11 @@ function layoutDiagramModel(c) {
   if (fmFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft }));
   if (wpFlip) evaluate(layoutVariant(c, parsed, { wp: !preferred.wpLeft }));
   if (fmFlip && wpFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft, wp: !preferred.wpLeft }));
+  // The bottom return needs a clear vertical run beside a single tank.
+  // Keep the original route when it already fits, and respect pinned valves.
+  if ((!best || best.longReturn) && preferred.components.tank && preferred.components.wp &&
+      !preferred.fmLeft && !preferred.wpLeft && !parsed.components.valve && !Object.keys(parsed.ports).length)
+    evaluate(layoutVariant(c, parsed, { bottomReturn: true }));
   return best ? { status: 'applied', model: best.model } : { status: 'unsupported', code: failure, ...(detail ? { detail } : {}) };
 }
 // One candidate model. Without a choice in `flip`, auto ports face their
@@ -926,16 +933,20 @@ function layoutVariant(c, parsed, flip) {
     declarePortSides({ wp: pump });
     model.connections['wp-valve-supply'].from = 'wp.valve-supply';
   }
-  if (pump && valve && parsed.components.wp && !parsed.components.valve) {
+  if (pump && valve && (parsed.components.wp || flip.bottomReturn) && !parsed.components.valve) {
     const tank = model.components[c.typ === 'getrennt' ? 'hot-tank' : 'tank'];
     // In the supply the straight feed needs less room, leaving more for the
     // pipes between valve and tanks.
-    const gap = supplyValve ? 40 : pump.baseOrigin.x - (valve.baseOrigin.x + valve.bounds.width);
+    // The bottom return needs the narrowest feed gap (4 stub + 18 and 16 leads).
+    const gap = flip.bottomReturn ? 38 : supplyValve ? 40 : pump.baseOrigin.x - (valve.baseOrigin.x + valve.bounds.width);
     const left = pump.origin.x + pump.bounds.width / 2 < tank.origin.x + tank.bounds.width / 2;
     valve.origin.x = left ? pump.origin.x + pump.bounds.width + gap : pump.origin.x - gap - valve.bounds.width;
     valve.origin.y = valve.baseOrigin.y + tank.origin.y - tank.baseOrigin.y;
-    // In the supply it sits in front of the side outlet (straight feed).
-    if (supplyValve) valve.origin.y = pump.origin.y + pump.ports['valve-supply'].y - valve.ports.wp.y;
+    // Normally the supply valve sits directly in front of the side outlet.
+    if (flip.bottomReturn && supplyValve) {
+      // Leave room for a bridge below the valve where the upper return crosses.
+      valve.origin.y = diagramPort(model, 'tank.wp-return').y - valve.bounds.height - 23;
+    } else if (supplyValve) valve.origin.y = pump.origin.y + pump.ports['valve-supply'].y - valve.ports.wp.y;
   }
   model.layoutRouting = true;
   // The heat source belongs to the heat pump: without its own position it moves
@@ -1009,13 +1020,19 @@ function layoutVariant(c, parsed, flip) {
       const choose = (x, y) => {
         if (!clear(x, y, x, y)) return null;
         const open = ['top', 'bottom', away].filter((d) => clear(x, y, x + vectors[d][0] * 40, y + vectors[d][1] * 40));
+        if (flip.bottomReturn) {
+          // The guided upper return arrives horizontally. Keep the lower leg
+          // long enough to turn towards the tank without doubling back.
+          return y <= end('wp-lower-return') - 20 && open.includes(away) && open.includes('bottom')
+            ? { x, y, upper: away, lower: 'bottom' } : null;
+        }
         const wish = (dy) => [dy < 0 ? 'top' : 'bottom', away, dy < 0 ? 'bottom' : 'top'].filter((d) => open.includes(d));
         const upper = wish(end('wp-upper-return') - y), lower = wish(end('wp-lower-return') - y);
         for (const u of upper) for (const l of lower) if (u !== l) return { x, y, upper: u, lower: l };
         return null;
       };
       const spot = [0, 10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60, -60].flatMap((dy) => [40, 50, 60].map((dx) => [px + sign * dx, py + dy]))
-        .reduce((found, [x, y]) => found || choose(x, y), null) || { x: px + sign * 40, y: py, upper: 'top', lower: 'bottom' };
+        .reduce((found, [x, y]) => found || choose(x, y), null) || { x: px + sign * 40, y: py, upper: flip.bottomReturn ? away : 'top', lower: 'bottom' };
       junction.x = spot.x; junction.y = spot.y;
       const { upper, lower } = spot;
       model.connections['wp-upper-return'].endDirection = upper;
@@ -1024,9 +1041,32 @@ function layoutVariant(c, parsed, flip) {
       model.connections['wp-return'].routingPolicy = 'external';
     }
   }
+  if (flip.bottomReturn) model.layoutGuides = bottomReturnGuides(model, supplyValve);
   // The temperature legend belongs to the fresh water module.
   model.legendOffset = { x: fm.origin.x - fm.baseOrigin.x, y: fm.origin.y - fm.baseOrigin.y };
   return model;
+}
+
+// Temporary search waypoints, never hydraulic junctions. Keep the FM return
+// beyond the heater terminal (8 units past the tank port + 13 clearance + 1)
+// and leave another bridge width between it and the upper tank return.
+function bottomReturnGuides(model, supplyValve) {
+  const port = ref => diagramPort(model, ref);
+  const supply = port('tank.wp-supply'), upper = port('tank.wp-return');
+  const fm = port('fm.return'), inlet = port('fm.supply');
+  const x = upper.x + 22, y = Math.max(fm.y, supply.y + 20);
+  const guides = {
+    'fm-return': [{ x: fm.x - 28, y }, { x, y }, { x, y: port('tank.lower-return').y + 20 }],
+  };
+  if (inlet.y < port('tank.fm-supply').y) guides['fm-supply'] = [{ x: x + 32, y: inlet.y }];
+  if (supplyValve) {
+    const end = port(model.connections['wp-upper-return'].to);
+    guides['wp-upper-return'] = [{ x: x + 24, y: upper.y }, { x: x + 24, y: end.y }];
+  } else {
+    guides['wp-upper-supply'] = [{ x: port('valve.upper').x, y: supply.y }];
+    guides['wp-lower-supply'] = [{ x: port('wp.lower-supply').x - 26, y: port('tank.lower-supply').y }];
+  }
+  return guides;
 }
 
 // Only sides backed by the existing drawn connector geometry are declared here.
@@ -1681,17 +1721,20 @@ function routeDiagramConnections(model, ids, options = {}) {
     if (!resolved[0].direction || !resolved.at(-1).direction) { result[id] = { status:'unsupported', reason:'direction-required' }; continue; }
     if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).length) { result[id] = { status:'failed', code:'invalid-options' }; continue; }
     if (model.routingScope && !(model.layoutRouting ? model.routingScope.layoutFm : model.routingScope.fm)) { result[id] = { status:'unsupported', reason:'unsupported-configuration' }; continue; }
-    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), vias: resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
+    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), vias: model.layoutGuides?.[id] || resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
     if (routed.status !== 'routed') { result[id] = routed; continue; }
     const role = resolved[0].role === 'supply' && resolved.at(-1).role === 'supply' ? 'supply' : 'neutral';
-    candidates.push({ id, role, points:routed.points, nodes:resolved.map(p => ({ ref:p.ref, x:p.x, y:p.y })),
+    const nodes = resolved.map(p => ({ ref:p.ref, x:p.x, y:p.y }));
+    // A crossing can lie on a straight escape lead or search waypoint.
+    if (model.layoutGuides) normalizeDirectedPolyline(routed.points, nodes);
+    candidates.push({ id, role, points:routed.points, nodes,
       ...(model.layoutRouting ? { endpoints: { from: resolved[0], to: resolved.at(-1), vias: resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })) } } : {}) });
   }
   if (candidates.length) {
     let compiled = compilePipeRoutes(model.layoutRouting ? candidates.map(({ endpoints, ...route }) => route) : candidates, { radius:8, bridgeRadius:6, halfWidth:5, obstacles });
     // Experimental layouts only: independently routed pipes may share a
     // channel. Retry in sequence with earlier pipes as obstacles.
-    if (compiled.status !== 'routed' && model.layoutRouting && candidates.length > 1 && candidates.length === ids.length) {
+    if (compiled.status !== 'routed' && model.layoutRouting && !model.layoutGuides && candidates.length > 1 && candidates.length === ids.length) {
       const retry = sequentialLayoutRoutes(candidates, obstacles);
       if (retry) compiled = retry;
     }

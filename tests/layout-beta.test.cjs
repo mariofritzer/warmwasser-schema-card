@@ -388,3 +388,34 @@ test('a buffer above the hot-water tank takes the valve outlet on top', () => {
   // The standard arrangement keeps the upper outlet for the hot-water tank.
   assert.equal(render(withSupplyValve({ wp: { x: 500, y: 150 } })).card._drawnModel.valveSwapped, undefined);
 });
+
+// A shared tank has a bottom FM return, crossing the heat pump pipes.
+for (const typ of ['schicht', 'trennblech']) for (const pump of ['luft', 'sole']) {
+  test(`supply valve: moving the pump or FM alone keeps a short bottom return (${typ}, ${pump})`, () => {
+    const wp = { typ: pump, ventil_position: 'vorlauf', leistung: 'sensor.wp',
+      ...(pump === 'sole' ? { quelle_ein: 'sensor.top', quelle_aus: 'sensor.bottom' } : {}) };
+    for (const [id, position] of [['wp', { x: 370, y: 150 }], ['fm', { x: 340, y: -26 }]]) {
+      const { card } = render(config({ wp, ...at({ [id]: position }) }, typ));
+      assert.equal(card._layoutResult.status, 'applied', id);
+      const m = card._drawnModel;
+      assert.deepEqual(plain(m.components[id].origin), position);
+      assert.ok(m.layoutRoutes['fm-return'].points.every(p => p.x >= m.components.tank.origin.x && p.y >= 0));
+      assert.deepEqual(plain(m.layoutRoutes['wp-upper-return'].points.at(-1)),
+        plain(m.layoutRoutes['wp-return'].points[0]));
+    }
+  });
+}
+
+test('lowering a brine pump beside a stratified tank keeps the FM return on the near side', () => {
+  for (const ventil_position of ['ruecklauf', 'vorlauf']) for (const y of [170, 190]) {
+    const wp = { typ: 'sole', ventil_position, quelle_ein: 'sensor.top', quelle_aus: 'sensor.bottom' };
+    const cfg = withHeaters({ wp, speicher: { typ: 'schicht' } }, { wp: { x: 330, y } });
+    const { card } = render(cfg);
+    assert.equal(card._layoutResult.status, 'applied', `${ventil_position} y=${y}`);
+    const points = card._drawnModel.layoutRoutes['fm-return'].points;
+    for (let i = 1; i < points.length; i++) {
+      assert.ok(points[i].x <= points[i-1].x && points[i].y >= points[i-1].y || i === points.length - 1,
+        'only the final approach to the bottom connector may turn upwards');
+    }
+  }
+});
