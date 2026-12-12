@@ -54,9 +54,8 @@ layout:
   bei einer Wärmepumpe zusätzlich `wp` und `valve` (Umschaltventil), bei einer Sole-
   oder Wasser-Wärmepumpe auch `heat-source` (Wärmequelle: Erdsonde bzw. Brunnen). „Beide
   Speicher“ im Editor schreibt beide Speicher-Einträge. Fühlerplatten, Heizstäbe und
-  Füße wandern mit ihrem Speicher. Ohne eigene Position folgt das Ventil der
-  Wärmepumpe waagrecht auf die dem Speicher zugewandte Seite und bleibt auf Höhe der
-  Speicher-Rückläufe; die Wärmequelle folgt der Wärmepumpe in beide Richtungen, sodass
+  Füße wandern mit ihrem Speicher. Ohne eigene Position sucht das Ventil einen freien Platz zwischen
+  Wärmepumpe und Speicher. Die Wärmequelle folgt der Wärmepumpe in beide Richtungen, sodass
   die beiden Quellenleitungen gerade bleiben. Wird die Quelle einzeln verschoben, werden
   die Leitungen um die Wärmepumpe herum geführt. Die Quellenleitungen werden wie die
   übrigen Leitungen geroutet (mit Brücken); der Sondenbogen bei Sole bleibt in der
@@ -89,9 +88,12 @@ zusätzlich keine Quellentemperaturen (`quelle_ein`, `quelle_aus`) erlaubt; bei 
 und Wasser sind Quellentemperaturen und Quellenpumpe möglich. Nicht unterstützt sind Heizkreise, Zusatzwärme, Solar,
 Zirkulation, Trinkwasser- und Legionellenanzeige; dort bietet der Editor keine
 verschiebbaren Bauteile an. Das Umschaltventil im Vorlauf (`wp.ventil_position:
-vorlauf`) wird mit beiden Rücklauf-Anbindungen geroutet. Bei `kombiniert` liegt der
-Abzweig der Rückläufe vor dem WP-Rücklauf, an der nächsten freien Stelle. Im Layout
-speist der seitliche WP-Ausgang das Ventil gerade; das mitlaufende Ventil sitzt davor.
+vorlauf`) wird mit beiden Rücklauf-Anbindungen geroutet. Bei `gemeinsam` liegt der
+Abzweig der Rückläufe vor dem WP-Rücklauf, an der nächsten freien Stelle. Bei automatischer Anordnung vergleicht der Editor in engen
+Zwischenräumen mehrere Rohrwege. Kürzere Leitungen, weniger Brücken und weniger
+Bögen erhalten Vorrang. Bei wenig Platz kann die Temperaturlegende zur Seite rücken.
+Bei kleinen Warmwasserspeichern mit Heizstab kann sich der Abstand der oberen
+Anschlüsse ändern. Manuell gesetzte Ventile behalten ihre Position.
 Liegt der Puffer höher als der Warmwasserspeicher, versorgt der obere Ventilausgang den
 Puffer; die Stellungsanzeige des Ventils dreht mit.
 Zwischen Ventil und Speicher braucht es Platz für die Rohre; Anordnungen mit Rohren um
@@ -100,6 +102,13 @@ zeigt die Karte die Standardansicht mit einem kurzen Hinweis; die gespeicherten 
 bleiben erhalten.
 
 ### Lokal testen
+
+`node --test tests/layout-matrix.test.cjs` prüft 270 Verschiebungen bei 35 und
+50 % Trennung. Mit `LAYOUT_MATRIX=all` läuft zusätzlich der lange Test über alle
+Bauteile, vier Richtungen, drei Entfernungen, acht Trennhöhen und vier
+Heizstabvarianten. Mit `LAYOUT_MATRIX=wp` lässt er sich auf ein Bauteil begrenzen.
+Die Auswertung trennt unzulässige Trennhöhen, Kollisionen, fehlende Rohrwege
+und Umwege. Die 270 Referenzpositionen müssen funktionieren.
 
 Repository mit `python3 -m http.server 8000` ausliefern und
 `http://localhost:8000/tests/helpers/layout-beta.html` öffnen. Die Seite simuliert
@@ -158,8 +167,7 @@ layout:
   with a heat pump also `wp` and `valve` (diverter valve), and with a brine or water
   heat pump also `heat-source` (ground probe or well). "Both tanks" in the editor
   writes both tank entries. Sensor plates, heaters and feet move with their tank.
-  Without its own position the valve follows the heat pump horizontally to the side
-  facing the tank and stays at the height of the tank returns; the heat source follows
+  Unless pinned, the valve finds room between the pump and tank. The heat source follows
   the heat pump in both directions, so the two source pipes stay straight. When the
   source is moved on its own, the pipes are routed around the heat pump. The source
   pipes are routed like the other pipes (with bridges); the probe loop of brine stays
@@ -191,15 +199,23 @@ pump are possible. Not
 supported are heating circuits, additional heat, solar, circulation, domestic water and
 legionella display; there the editor offers no movable components. The diverter
 valve in the supply (`wp.ventil_position: vorlauf`) is routed with both return
-connections. With `kombiniert` the returns join at a tee in front of the heat pump
-return, at the nearest free place. In layouts the heat pump's side outlet feeds the
-valve straight; a following valve sits in front of it. With the buffer above the
+connections. With `gemeinsam` the returns join at a tee in front of the heat pump
+return, at the nearest free place. In tight spaces the editor compares
+automatic layouts, favouring shorter runs, fewer bridges and fewer bends. It may
+move the legend aside and adjust the upper port spacing on a small hot tank with
+a heater. A manually positioned valve stays put. With the buffer above the
 hot-water tank, the valve's upper outlet feeds the buffer; the valve indicator follows. Valve and tanks need room for
 the pipes between them; arrangements with pipes around other components are rejected. If a saved
 arrangement cannot be drawn, the card shows the standard diagram with a short notice
 and keeps the saved values.
 
 ### Local test
+
+`node --test tests/layout-matrix.test.cjs` requires all 270 reference moves at
+35% and 50% splits to work. Set `LAYOUT_MATRIX=all` for the extended sweep across
+all components, four directions, three distances, eight split heights and four
+heater combinations. Use a component ID such as `LAYOUT_MATRIX=wp` to limit the
+sweep. It counts invalid splits, collisions, routing failures and detours separately.
 
 Serve the repository with `python3 -m http.server 8000` and open
 `http://localhost:8000/tests/helpers/layout-beta.html`. The page simulates Home
