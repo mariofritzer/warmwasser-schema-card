@@ -669,12 +669,18 @@ function finishDiagramModel(c, builder, geometry, hot, buffer) {
     }
   }
   declarePortSides(components);
-  const fmScope = (layout) => fm && (!wp || ((c.wp.typ === 'luft' ? !c.wp.quelle_ein && !c.wp.quelle_aus : layout && ['sole', 'wasser'].includes(c.wp.typ)) && (layout || c.wp.ventil_position !== 'vorlauf') && !c.wp.wmz && !c.wp.sg_ready && String(c.name_wp ?? '').length <= 5 && String(c.text_wp_an ?? '').length <= 12 && String(c.text_wp_aus ?? '').length <= 12)) && !hk && !c.solar && !c.kamin && !c.zirkulationspumpe && !c.trinkwasser && (layout || (!c.heizstab_oben && !c.heizstab_unten)) && !c.legionellen && String(c.hersteller ?? '').length <= 8 && String(c.name_fm ?? '').length <= 3 && c.fuehler.every(f => String(f.name ?? '').length <= 20) && String(c.text_tw_kalt ?? '').length <= 20 && String(c.text_tw_warm ?? '').length <= 20;
+  // The standard renderer only routes an external module. The layout editor
+  // can also route the pump alone or move tanks with no external pipes.
+  const canRoute = layout => (fm || layout) &&
+    (!wp || ((c.wp.typ === 'luft' ? !c.wp.quelle_ein && !c.wp.quelle_aus : layout && ['sole', 'wasser'].includes(c.wp.typ)) &&
+      (layout || c.wp.ventil_position !== 'vorlauf') && !c.wp.wmz && !c.wp.sg_ready &&
+      String(c.name_wp ?? '').length <= 5 && String(c.text_wp_an ?? '').length <= 12 && String(c.text_wp_aus ?? '').length <= 12)) &&
+    !hk && !c.solar && !c.kamin && !c.zirkulationspumpe && !c.trinkwasser && !c.legionellen &&
+    (layout || (!c.heizstab_oben && !c.heizstab_unten)) && (!(fm || wp) || String(c.hersteller ?? '').length <= 8) &&
+    (!fm || String(c.name_fm ?? '').length <= 3) && c.fuehler.every(f => String(f.name ?? '').length <= 20) &&
+    String(c.text_tw_kalt ?? '').length <= 20 && String(c.text_tw_warm ?? '').length <= 20;
   return { components, junctions, connections, geometry: { yt, ro, bo, ru, bu, ym, heaterY },
-    // layoutFm: the same scope with heaters and brine/water heat pumps with a
-    // source, for experimental layouts only.
-    routingScope: { fm: fmScope(false), layoutFm: fmScope(true) } };
-
+    routingScope: { fm: canRoute(false), layoutFm: canRoute(true) } };
 }
 
 // Ports with a proven alternative connector side (left/right). The alternative
@@ -762,14 +768,12 @@ const LAYOUT_LABELS = {
 // components can be parked far out while others are placed.
 const LAYOUT_LIMIT = 5000;
 const LAYOUT_NOTICE_CODES = ['legacy-version', 'unsupported-version', 'invalid-layout', 'unknown-id', 'unknown-port', 'invalid-position', 'invalid-mode', 'invalid-side', 'out-of-range'];
-// Editable keys: model component ids, plus `tanks` for both separate tanks.
-// Heat pump pipes of the routed batch. With the valve in the supply the valve
-// is fed by the heat pump (wp-valve-supply) instead of returning to it.
+// Route only the pipe groups present in the model.
+const fmRouteIds = model => model.components.fm ? ['fm-supply', 'fm-return'] : [];
 const wpPrimaryIds = (model) => ['wp-upper-supply', 'wp-lower-supply', 'wp-upper-return', 'wp-lower-return', ...(model.connections['wp-valve-supply'] ? ['wp-valve-supply', ...(model.connections['wp-return'] ? ['wp-return'] : [])] : ['wp-valve-return'])];
 function layoutKeys(c, model) {
-  // routingScope.fm already limits a heat pump to the simple air-source case.
   if (!model.routingScope?.layoutFm) return [];
-  return [...(c.typ === 'getrennt' ? ['hot-tank', 'buffer-tank', 'tanks'] : ['tank']), 'fm', ...(c.wp ? ['wp', 'valve'] : []), ...(model.components['heat-source'] ? ['heat-source'] : [])];
+  return [...(c.typ === 'getrennt' ? ['hot-tank', 'buffer-tank', 'tanks'] : ['tank']), ...(model.components.fm ? ['fm'] : []), ...(c.wp ? ['wp', 'valve'] : []), ...(model.components['heat-source'] ? ['heat-source'] : [])];
 }
 function layoutComponentIds(c, key) { return key === 'tanks' ? ['hot-tank', 'buffer-tank'] : [key]; }
 const layoutObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -812,16 +816,17 @@ function layoutCollision(c, model) {
     for (const p of Object.values(b.ports)) if (p.stub) boxes.push({ group, id, x: b.origin.x + p.stub.x, y: b.origin.y + p.stub.y, width: p.stub.width, height: p.stub.height });
   }
   const fm = model.components.fm, boundary = model.components['domestic-boundary'];
-  if (fm && boundary) {
+  if (boundary) {
+    const group = boundary.parent, device = model.components[group];
     const bx = boundary.origin.x, by = boundary.origin.y, bw = boundary.bounds.width;
-    // Domestic labels and the vertical domestic pipes above the module.
-    boxes.push({ group: 'fm', id: 'domestic', x: bx - 60, y: by - 4, width: bw + 120, height: 20 });
-    boxes.push({ group: 'fm', id: 'domestic', x: bx - 5, y: by, width: 10, height: fm.origin.y - by });
-    boxes.push({ group: 'fm', id: 'domestic', x: bx + bw - 5, y: by, width: 10, height: fm.origin.y - by });
+    // The domestic connections move with the module or integrated tank.
+    boxes.push({ group, id: 'domestic', x: bx - 60, y: by - 4, width: bw + 120, height: 20 });
+    boxes.push({ group, id: 'domestic', x: bx - 5, y: by, width: 10, height: device.origin.y - by });
+    boxes.push({ group, id: 'domestic', x: bx + bw - 5, y: by, width: 10, height: device.origin.y - by });
   }
-  if (fm && c.fuehler.length) {
+  if (c.fuehler.length) {
     const d = model.legendOffset || { x: 0, y: 0 };
-    boxes.push({ group: 'fm', id: 'legend', x: 362 + d.x, y: 112 + d.y, width: 88, height: 24 });
+    boxes.push({ group: fm ? 'fm' : 'legend', id: 'legend', x: 362 + d.x, y: 112 + d.y, width: 88, height: 24 });
   }
   // The first overlapping pair, as { a, b } with box ids and groups; null if clear.
   for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
@@ -865,7 +870,7 @@ function layoutNotice(code, de) {
   return (de ? 'Die gespeicherte Anordnung kann mit dieser Anlage derzeit nicht dargestellt werden.' : 'The saved arrangement cannot currently be displayed for this system.') + shown;
 }
 function layoutDiagramModel(c) {
-  const parsed = parseLayout(c, diagramModel(c));
+  const base = diagramModel(c), parsed = parseLayout(c, base);
   if (parsed.status) return parsed;
   if (!Object.keys(parsed.components).length && !Object.keys(parsed.ports).length) return { status: 'none' };
   // Ports in `auto` take the sides facing their partner. The other variant is
@@ -873,7 +878,7 @@ function layoutDiagramModel(c) {
   // side) or the facing sides fail; the shorter routed variant wins.
   let best = null, failure = null, detail = null;
   // With a heat pump the router requires the complete primary batch.
-  const routingIds = ['fm-supply', 'fm-return', ...(c.wp ? wpPrimaryIds(diagramModel(c)) : []),
+  const routingIds = [...fmRouteIds(base), ...(c.wp ? wpPrimaryIds(base) : []),
     ...(c.wp && ['sole', 'wasser'].includes(c.wp.typ) ? ['source-in', 'source-out'] : [])];
   const evaluate = (model) => {
     const overlap = layoutCollision(c, model);
@@ -902,7 +907,7 @@ function layoutDiagramModel(c) {
   };
   const preferred = layoutVariant(c, parsed, {});
   if (preferred.components.wp && !Object.keys(parsed.ports).length &&
-      preferred.fmLeft === preferred.wpLeft) {
+      (!preferred.components.fm || preferred.fmLeft === preferred.wpLeft)) {
     for (const plan of layoutPlans(preferred, parsed.components.valve)) evaluate(layoutVariant(c, parsed, { plan }));
   }
   if (!best || best.longReturn) evaluate(preferred);
@@ -948,6 +953,12 @@ function layoutVariant(c, parsed, flip) {
     if (flip.plan) Object.assign(valve.origin, flip.plan.valve);
   }
   model.layoutRouting = true;
+  if (!model.components.fm) {
+    for (const id of ['tank', 'hot-tank', 'buffer-tank', 'wp', 'valve', 'heat-source']) {
+      const b = model.components[id];
+      if (b) b.routingAreas = [{ ...b.bounds }, ...Object.values(b.ports).filter(p => p.stub).map(p => ({ ...p.stub }))];
+    }
+  }
   // The heat source belongs to the heat pump: without its own position it moves
   // along (same offset), keeping the pipes between them straight.
   const sourcePart = model.components['heat-source'], pumpPart = model.components.wp;
@@ -957,7 +968,7 @@ function layoutVariant(c, parsed, flip) {
   }
   if (sourcePart) for (const id of ['source-in', 'source-out']) model.connections[id].routingPolicy = 'external';
   const split = c.typ === 'getrennt', fm = model.components.fm, hot = model.components[split ? 'hot-tank' : 'tank'];
-  const center = (b) => b.origin.x + b.bounds.width / 2, fmCenter = center(fm), wp = model.components.wp;
+  const center = (b) => b.origin.x + b.bounds.width / 2, fmCenter = fm ? center(fm) : Infinity, wp = model.components.wp;
   model.fmLeft = flip.fm ?? fmCenter < center(hot);          // tank fm ports on the left
   model.wpLeft = wp ? flip.wp ?? center(wp) < center(hot) : false;   // tank heat-pump ports on the left
   const auto = (id, name) => id === 'fm' ? (model.fmLeft ? 'right' : 'left')
@@ -971,7 +982,7 @@ function layoutVariant(c, parsed, flip) {
   }
   // At low tank splits the heater terminal blocks one of the two port
   // escapes. Spread the stubs vertically for the automatic layout only.
-  if (split && pump && model.components['upper-heater'] && !Object.keys(parsed.ports).length) {
+  if (fm && split && pump && model.components['upper-heater'] && !Object.keys(parsed.ports).length) {
     const supply = hot.ports['wp-supply'], ret = hot.ports['fm-return'];
     const room = 11 + 13 + 1; // terminal half height, clearance and margin
     if (ret.y - supply.y < room * 2) {
@@ -1063,8 +1074,12 @@ function layoutVariant(c, parsed, flip) {
     model.layoutGuides = flip.plan.guides;
     if (model.junctions['return-junction']) model.layoutGuides['wp-upper-return'].at(-1).y = model.junctions['return-junction'].y;
   }
-  // The temperature legend belongs to the fresh water module.
-  model.legendOffset = flip.plan?.legend || { x: fm.origin.x - fm.baseOrigin.x, y: fm.origin.y - fm.baseOrigin.y };
+  // Without a module, keep the legend above the pump and away from its top outlet.
+  const owner = fm || wp || hot;
+  const offset = { x: owner.origin.x - owner.baseOrigin.x, y: owner.origin.y - owner.baseOrigin.y };
+  // The standalone tank legend is centred at (280, 30) instead of (405, 122).
+  if (!fm && !wp) { offset.x += 280 - 405; offset.y += 30 - 122; }
+  model.legendOffset = flip.plan?.legend || offset;
   return model;
 }
 
@@ -1077,7 +1092,7 @@ function* layoutPlans(model, pinned) {
   const supply = at(edges['wp-upper-supply'].to), buffer = at(edges['wp-lower-supply'].to);
   const sign = model.wpLeft ? -1 : 1, X = d => upper.x + sign * d, D = x => sign * (x - upper.x);
   const point = (d, y) => ({ x: X(d), y });
-  const fm = at('fm.return'), inlet = at('fm.supply'), feed = at(edges['fm-supply'].from);
+  const fm = parts.fm && at('fm.return');
   const outlet = at('wp.return'), valve = parts.valve, forward = !!edges['wp-valve-supply'];
   const split = !!parts['hot-tank'], width = D(outlet.x);
   // 14 clears the painted obstacle with the router's 13-unit padding.
@@ -1092,23 +1107,28 @@ function* layoutPlans(model, pinned) {
   // valve height and the preferred tee distance as well as the lateral gap.
   for (const spread of [false, true]) {
     const lane = spread ? Math.min(max, min + 8) : min;
-    const center = pinned ? D(at('valve.upper').x) : Math.min(max + 48, lane + (spread ? 48 : 55), tight ? D(fm.x) - 48 : Infinity);
-    let vy = forward ? Math.max(supply.y + 32, fm.y + 12, upper.y - (tight ? 28 : spread ? 32 : 37)) : valve.baseOrigin.y + valve.bounds.height / 2 + lower.y - model.geometry.bu + (spread ? 8 : 0);
-    // At low splits there is no crossing room above the valve. Pass
-    // above the FM feed if its horizontal legs leave room for both bridges.
-    const above = tight && (inlet.y === feed.y || feed.y - inlet.y > 38);
-    const aboveY = inlet.y === feed.y ? feed.y - 20 : feed.y - Math.min(20, (feed.y - inlet.y) / 2);
-    const y = above ? aboveY
-      : Math.max(tight ? supply.y : fm.y, supply.y + 20);
-    if (tight && !above) vy = y + 34;
+    const center = pinned ? D(at('valve.upper').x) : Math.min(max + 48, lane + (spread ? 48 : 55), tight && fm ? D(fm.x) - 48 : Infinity);
+    let vy = forward
+      ? Math.max(supply.y + 32, fm ? fm.y + 12 : supply.y, upper.y - (tight ? 28 : spread ? 32 : 37))
+      : valve.baseOrigin.y + valve.bounds.height / 2 + lower.y - model.geometry.bu + (spread ? 8 : 0);
+    const guides = {};
+    let y = supply.y;
+    if (fm) {
+      const inlet = at('fm.supply'), feed = at(edges['fm-supply'].from);
+      // At low splits there is no crossing room above the valve. Pass
+      // above the FM feed if its horizontal legs leave room for both bridges.
+      const above = tight && (inlet.y === feed.y || feed.y - inlet.y > 38);
+      const aboveY = inlet.y === feed.y ? feed.y - 20 : feed.y - Math.min(20, (feed.y - inlet.y) / 2);
+      y = above ? aboveY
+        : Math.max(tight ? supply.y : fm.y, supply.y + 20);
+      if (tight && !above) vy = y + 34;
+      const bend = D(fm.x) - (tight ? 20 : 28);
+      const tankEnd = at(edges['fm-return'].to);
+      guides['fm-return'] = [point(bend, y), point(lane, y), point(lane, split ? tankEnd.y : lower.y + 20)];
+      if (inlet.y > feed.y) guides['fm-supply'] = [point(D(inlet.x) - 18, feed.y)];
+      else if (inlet.y < feed.y) guides['fm-supply'] = [point(lane + 32, inlet.y)];
+    }
     if (pinned) vy = at('valve.wp').y;
-    const bend = D(fm.x) - (tight ? 20 : 28);
-    const tankEnd = at(edges['fm-return'].to);
-    const guides = {
-      'fm-return': [point(bend, y), point(lane, y), point(lane, split ? tankEnd.y : lower.y + 20)],
-    };
-    if (inlet.y > feed.y) guides['fm-supply'] = [point(D(inlet.x) - 18, feed.y)];
-    else if (inlet.y < feed.y) guides['fm-supply'] = [point(lane + 32, inlet.y)];
     let legend;
     if (forward) {
       const end = outlet.y;
@@ -1121,11 +1141,11 @@ function* layoutPlans(model, pinned) {
       if (separate) guides['wp-lower-return'] = [point(lane + 24, lower.y), point(lane + 24, at('wp.return-lower').y)];
     } else {
       const top = at('wp.upper-supply');
-      const cross = Math.max(y + 20, parts.fm.origin.y + parts.fm.bounds.height + 14);
+      const cross = fm ? Math.max(y + 20, parts.fm.origin.y + parts.fm.bounds.height + 14) : supply.y;
       const riser = upper.y - cross < 18 ? center + 18 : center;
       guides['wp-upper-supply'] = [{ x: top.x, y: cross }, point(riser, cross), point(riser, supply.y)];
       guides['wp-lower-supply'] = [point(width - 26, buffer.y)];
-      if (top.x >= 356 + model.legendOffset.x && top.x <= 474 + model.legendOffset.x && top.y < 169 + model.legendOffset.y)
+      if (fm && top.x >= 356 + model.legendOffset.x && top.x <= 474 + model.legendOffset.x && top.y < 169 + model.legendOffset.y)
         legend = {x: model.legendOffset.x + sign * 120, y: model.legendOffset.y};
     }
     yield { guides, legend, spread, valve: { x: X(center) - (sign > 0 ? 34 : 15), y: vy - valve.bounds.height / 2 } };
@@ -1754,10 +1774,10 @@ function resolveLegacyWpHeatingIncidences(model) {
 // Resolve model references without mutating geometry or confusing bounds with obstacles.
 function routeDiagramConnections(model, ids, options = {}) {
   const result = {}, candidates = [];
-  const primary = ['fm-supply', 'fm-return', ...wpPrimaryIds(model)];
+  const primary = [...fmRouteIds(model), ...wpPrimaryIds(model)];
   // The source pipes may accompany the primary batch (layouts only).
   const sourceIds = ['source-in', 'source-out'], batch = ids.filter(id => !sourceIds.includes(id));
-  if (model.components.wp && model.components.fm && ids.some(id => primary.includes(id)) &&
+  if (model.components.wp && (model.components.fm || model.layoutRouting) && ids.some(id => primary.includes(id)) &&
       (batch.length !== primary.length || primary.some(id => !ids.includes(id)))) {
     for (const id of ids) result[id] = { status:'unsupported', reason:'incomplete-batch' };
     return result;
@@ -1899,9 +1919,9 @@ function sequentialLayoutRoutes(candidates, obstacles) {
 
 // Select and validate the complete routed batch before drawing any pipe.
 function preparePipeRoutes({ model, FM, WP, SPLIT, tankId, fmTempText, fmFlowText, wpPowerText, wpCopText, wpTemperatures, wpStatus, L }) {
-  const routingIds = ['fm-supply', 'fm-return', ...(WP ? wpPrimaryIds(model) : []),
+  const routingIds = [...fmRouteIds(model), ...(WP ? wpPrimaryIds(model) : []),
     ...(model.layoutRouting && WP && model.connections['source-in'] ? ['source-in', 'source-out'] : [])];
-  const movedRouting = FM && (model.layoutRouting || [...new Set([tankId, ...(SPLIT ? ['buffer-tank'] : []), 'fm', ...(WP ? ['wp', 'valve'] : [])])].some(id => { const b = model.components[id]; return b.origin.x !== b.baseOrigin.x || b.origin.y !== b.baseOrigin.y; }));
+  const movedRouting = model.layoutRouting || (FM && [...new Set([tankId, ...(SPLIT ? ['buffer-tank'] : []), 'fm', ...(WP ? ['wp', 'valve'] : [])])].some(id => { const b = model.components[id]; return b.origin.x !== b.baseOrigin.x || b.origin.y !== b.baseOrigin.y; }));
   const routes = movedRouting ? (model.layoutRoutes || routeDiagramConnections(model, routingIds)) : null;
   if (routes) for (const [id, route] of Object.entries(routes)) if (route.status !== 'routed') {
     const error = new Error(`Pipe routing ${route.status}: ${id}: ${route.code || route.reason}`);
@@ -2798,8 +2818,8 @@ function renderCardHeader({ chip, avg, col, titel, L, c, S, NUM, SO, so_on, K, k
 function renderTemperatureLegend({ fl, FM, WP, L, c, offset }) {
   let o = '';
   if (fl.length) {
-    const d = FM && offset ? offset : { x: 0, y: 0 };
-    const lx = (FM || WP ? 405 : 280) + d.x, ly = (FM || WP ? 122 : 30) + d.y;
+    const d = offset || { x: 0, y: 0 };
+    const lx = (offset || FM || WP ? 405 : 280) + d.x, ly = (offset || FM || WP ? 122 : 30) + d.y;
     o += `<text x="${lx}" y="${ly}" font-size="8" class="wc ws" font-weight="600" letter-spacing=".8">${L.speicher}</text><rect x="${lx - 19}" y="${ly + 6}" width="38" height="5" rx="2.5" fill="url(#wwLegend)"/><text x="${lx - 23}" y="${ly + 11}" font-size="8" class="we ws">${c.t_min}°</text><text x="${lx + 23}" y="${ly + 11}" font-size="8" class="ws">${c.t_max}°</text>`;
   }
   return o;

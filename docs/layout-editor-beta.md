@@ -50,7 +50,7 @@ layout:
     fm.supply: { mode: manual, side: left }
 ```
 
-- **Komponenten:** `fm`, `hot-tank` und `buffer-tank` (getrennte Speicher) bzw. `tank`,
+- **Komponenten:** optional `fm`, `hot-tank` und `buffer-tank` (getrennte Speicher) bzw. `tank`,
   bei einer Wärmepumpe zusätzlich `wp` und `valve` (Umschaltventil), bei einer Sole-
   oder Wasser-Wärmepumpe auch `heat-source` (Wärmequelle: Erdsonde bzw. Brunnen). „Beide
   Speicher“ im Editor schreibt beide Speicher-Einträge. Fühlerplatten, Heizstäbe und
@@ -81,8 +81,11 @@ layout:
 
 ### Umfang
 
-Unterstützt sind Anlagen mit Frischwassermodul, optional mit einer einfachen
-Wärmepumpe und optional mit Heizstäben. Die Wärmepumpe darf Luft-, Sole- oder
+Der Editor unterstützt Schicht-, Trennblech- und getrennte Speicher mit oder ohne
+Frischwassermodul sowie Kombi- und Hygienespeicher. Bei den letzten beiden wandern
+Trinkwasseranschlüsse und Innenbehälter bzw. Wellrohr mit dem Speicher.
+Nur ein tatsächlich gezeichnetes Frischwassermodul ist als `fm` verschiebbar.
+Wärmepumpe und Heizstäbe sind optional. Die Wärmepumpe darf Luft-, Sole- oder
 Wasser-Wärmepumpe sein, jeweils ohne Wärmemengenzähler und SG Ready. Bei Luft sind
 zusätzlich keine Quellentemperaturen (`quelle_ein`, `quelle_aus`) erlaubt; bei Sole
 und Wasser sind Quellentemperaturen und Quellenpumpe möglich. Nicht unterstützt sind Heizkreise, Zusatzwärme, Solar,
@@ -163,7 +166,7 @@ layout:
     fm.supply: { mode: manual, side: left }
 ```
 
-- **Components:** `fm`, `hot-tank` and `buffer-tank` (separate tanks) or `tank`, and
+- **Components:** optional `fm`, `hot-tank` and `buffer-tank` (separate tanks) or `tank`, and
   with a heat pump also `wp` and `valve` (diverter valve), and with a brine or water
   heat pump also `heat-source` (ground probe or well). "Both tanks" in the editor
   writes both tank entries. Sensor plates, heaters and feet move with their tank.
@@ -191,8 +194,10 @@ layout:
 
 ### Scope
 
-Supported are systems with a fresh water module, optionally with a simple heat pump
-and optionally with heaters. The heat pump may be an air, brine or water heat pump,
+The editor supports stratified, baffle and separate tanks with or without a
+fresh water module, plus combi and hygienic tanks. On the latter two, domestic
+water ports and the inner tank or coil move with the tank. Only an external
+module appears as a movable `fm`. Heat pumps and heaters are optional. The heat pump may be an air, brine or water heat pump,
 each without heat meter and SG Ready. For air, source temperatures (`quelle_ein`,
 `quelle_aus`) are not allowed; for brine and water, source temperatures and the source
 pump are possible. Not
