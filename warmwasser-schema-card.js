@@ -806,8 +806,9 @@ function parseLayout(c, model) {
   return { components, ports };
 }
 // Painted areas that must not overlap between independently moved groups.
+const LAYOUT_MARGIN = 6;
 function layoutCollision(c, model) {
-  const margin = 6, boxes = [];
+  const margin = LAYOUT_MARGIN, boxes = [];
   const groupOf = (id) => { let b = model.components[id]; while (b.parent) b = model.components[b.parent]; return b.id; };
   for (const [id, b] of Object.entries(model.components)) {
     if (b.boundary) continue;
@@ -1162,15 +1163,13 @@ function* layoutPlans(model, pinned) {
       const cross = fm ? Math.max(y + 20, parts.fm.origin.y + parts.fm.bounds.height + 14) : supply.y;
       const low = at('wp.lower-supply');
       const half = valve.bounds.height / 2;
-      if (!pinned && !spread && low.y > vy - half - 14) {
+      if (!pinned && !spread && low.y > buffer.y) {
         // Follow the lower supply until the lower return needs its lead.
         const below = Math.max(buffer.y, low.y) + half + 14;
-        if (below <= lower.y - half - 16) vy = below;
-        else {
-          const gap = { guides, lane, width, cross, upper, lower, buffer, supply, top, low, outlet, point, D, sign };
-          yield* parallelReturnPlans(model, gap);
-          yield* raisedValvePlans(model, gap);
-        }
+        const gap = { guides, lane, width, cross, upper, lower, buffer, supply, top, low, outlet, point, D, sign };
+        yield* parallelReturnPlans(model, gap);
+        if (below <= lower.y - half - 16) vy = Math.max(vy, below);
+        else yield* raisedValvePlans(model, gap);
       }
       const riser = upper.y - cross < 18 ? center + 18 : center;
       guides['wp-upper-supply'] = [{ x: top.x, y: cross }, point(riser, cross), point(riser, supply.y)];
@@ -1195,8 +1194,8 @@ function* parallelReturnPlans(model, { guides, lane, width, cross, upper, lower,
   for (const outside of fm ? [false, true] : [false]) {
     const track = outside ? feed - 20 : lane;
     const limit = (outside ? track - 14 : feed - 16) - span;
-    // Keep the motor clear of the tank. Heater terminals can cut the
-    // usable interval in two, so also try the opposite end of the gap.
+    // The tank wall is four units behind the port. Reserve room for
+    // the motor, or the complete FM lane when passing on the inside.
     const near = Math.max(4, D(lower.x) + 4, fm && !outside ? lane + 14 : 0);
     if (near > limit || (outside && track < lane)) continue;
     const axis = near + 34;
@@ -1208,11 +1207,38 @@ function* parallelReturnPlans(model, { guides, lane, width, cross, upper, lower,
       const [bend, start, end] = guides['fm-return'];
       paths['fm-return'] = [bend, point(track, start.y), point(track, end.y)];
     }
-    for (const y of new Set([first, last])) {
-      const x = point(near, y).x - (sign > 0 ? 0 : span);
+    const x = point(near, first).x - (sign > 0 ? 0 : span);
+    for (const y of freeValveHeights(model, x, first, last)) {
       yield { valve: { x, y: y - half }, guides: { ...paths, 'wp-valve-return': [point(feed, y), point(feed, outlet.y)] } };
     }
   }
+}
+
+// Subtract occupied vertical intervals before building candidate models.
+// Only the two ends of each free span need testing for a straight feed.
+// The final collision check also includes stubs, domestic lines and labels.
+function* freeValveHeights(model, x, first, last) {
+  const { valve } = model.components;
+  const pad = valve.bounds.height / 2 + LAYOUT_MARGIN;
+  const blocked = [];
+  for (const part of Object.values(model.components)) {
+    if (part === valve || part.boundary) continue;
+    const left = part.origin.x + part.bounds.x;
+    if (left >= x + valve.bounds.width + LAYOUT_MARGIN || left + part.bounds.width + LAYOUT_MARGIN <= x) continue;
+    const top = part.origin.y + part.bounds.y;
+    blocked.push([top - pad, top + part.bounds.height + pad]);
+  }
+  for (const [start, end] of blocked.sort((a, b) => a[0] - b[0])) {
+    if (start >= last) break;
+    if (first <= start) {
+      yield first;
+      if (first < start) yield start;
+    }
+    first = Math.max(first, end);
+    if (first > last) return;
+  }
+  yield first;
+  if (first < last) yield last;
 }
 
 // When the pump drops below the tank ports, use the space above it.

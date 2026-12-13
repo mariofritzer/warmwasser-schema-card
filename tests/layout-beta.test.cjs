@@ -420,7 +420,7 @@ test('lowering a brine pump beside a stratified tank keeps the FM return on the 
     if (ventil_position === 'ruecklauf') {
       assert.equal(m.components['heat-source'].origin.y, y + 254);
       assert.equal(Object.keys(m.layoutRoutes).length, 9);
-      if (previous && y >= 225) assert.deepEqual(plain(points), previous, 'FM route stays stable below the valve');
+      if (previous) assert.deepEqual(plain(points), previous, 'FM route stays stable while lowering the pump');
       previous = plain(points);
     }
     for (let i = 1; i < points.length; i++) {
