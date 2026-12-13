@@ -1,0 +1,104 @@
+// Run the full sweep explicitly with LAYOUT_MATRIX=all node --test tests/layout-matrix.test.cjs.
+// LAYOUT_MATRIX=wp (or another component id) restricts that sweep to one component.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { cardClass } = require('./helpers/legacy-render.cjs');
+const Card = cardClass(fs.readFileSync(path.join(__dirname, '../warmwasser-schema-card.js'), 'utf8'));
+const heater = { leistung: 'sensor.heater' };
+function setup(typ, pump, mode, trennung, heaters) {
+  return { speicher: { typ, trennung }, layout_editor_beta: true, fm: { temp: 'sensor.fm' },
+    fuehler: [20, 68, 90].map(hoehe => ({ name: 'Tank', entity: 'sensor.t', hoehe })),
+    wp: { typ: pump, leistung: 'sensor.wp', ventil: 'sensor.valve',
+      ...(mode === 'ruecklauf' ? {} : { ventil_position: 'vorlauf', ruecklauf_anbindung: mode }),
+      ...(pump === 'luft' ? {} : { quelle_ein: 'sensor.in', quelle_aus: 'sensor.out' }) },
+    heizstab_oben: heaters & 1 ? heater : undefined, heizstab_unten: heaters & 2 ? heater : undefined };
+}
+function move(cfg, id, x, y, required) {
+  const card = new Card();
+  card.setConfig({ ...cfg, layout: { version: 2, components: { [id]: { x, y } } } });
+  card._hass = { language: 'de', states: {} };
+  const html = card._renderWithLayout();
+  const result = card._layoutResult;
+  const label = JSON.stringify([cfg.speicher, cfg.wp, id, x, y, result]);
+  assert.doesNotMatch(html, /NaN|Infinity|undefined/, label);
+  if (required) assert.equal(result.status, 'applied', label);
+  if (result.status !== 'applied') {
+    assert.equal(result.status, 'unsupported', label);
+    assert.ok(result.code && !['render-failed', 'unknown-id', 'unknown-reference', 'incomplete-batch'].includes(result.code), label);
+    return result.code === 'collision' ? 'collision' : 'unrouted';
+  }
+  const m = card._drawnModel;
+  assert.equal(m.components[id].origin.x, x, label);
+  assert.equal(m.components[id].origin.y, y, label);
+  let long = false;
+  for (const [key, route] of Object.entries(m.layoutRoutes)) {
+    const ps = route.points;
+    const distance = (a,b) => Math.abs(a.x-b.x) + Math.abs(a.y-b.y);
+    const length = ps.slice(1).reduce((n,p,i) => n + distance(p,ps[i]), 0);
+    for (const [ref,p] of [[m.connections[key].from, ps[0]], [m.connections[key].to, ps.at(-1)]]) {
+      const [owner,name] = ref.split('.'), c = m.components[owner];
+      const port = c ? { x: c.origin.x + c.ports[name].x, y: c.origin.y + c.ports[name].y } : m.junctions[ref];
+      assert.equal(distance(p,port), 0, label);
+    }
+    if (length > distance(ps[0],ps.at(-1)) + 400) long = true;
+  }
+  if (required || cfg.wp.ventil_position === 'vorlauf') assert.equal(long, false, label);
+  return long ? 'detour' : 'applied';
+}
+const types = ['schicht','trennblech','getrennt'], pumps = ['luft','sole','wasser'];
+const modes = ['ruecklauf','gemeinsam','getrennt'];
+for (const typ of types) for (const mode of modes) {
+  test(`layout moves at low and normal splits: ${typ} / ${mode}`, () => {
+    for (const pump of pumps) for (const trennung of [35,50]) {
+      const cfg = setup(typ, pump, mode, trennung, trennung === 35 ? 3 : 0);
+      for (const [id,x,y] of [['wp',370,150], ['fm',340,-26], ['fm',340,-25], ['wp',330,170], ['wp',330,190]])
+        move(cfg, id, x, y, true);
+    }
+  });
+}
+const sweep = process.env.LAYOUT_MATRIX;
+if (sweep) test('extended layout matrix', t => {
+  const counts = { applied:0, collision:0, unrouted:0, detour:0, invalid:0 };
+  for (const typ of types) for (const pump of pumps) for (const mode of modes)
+    for (let split = 35; split <= 70; split += 5) for (let heaters = 0; heaters < 4; heaters++) {
+      const cfg = setup(typ, pump, mode, split, heaters), base = new Card();
+      const ids = ['wp','fm','valve', ...(typ === 'getrennt' ? ['hot-tank','buffer-tank'] : ['tank']),
+        ...(pump === 'luft' ? [] : ['heat-source'])].filter(id => sweep === 'all' || id === sweep);
+      if (mode !== 'ruecklauf' && split > (typ === 'getrennt' ? 50 : 55)) {
+        assert.throws(() => base.setConfig(cfg), /Trennung/);
+        counts.invalid += 12 * ids.length;
+        continue;
+      }
+      base.setConfig(cfg);
+      for (const id of ids) {
+        const {x,y} = base._baseModel.components[id].origin;
+        for (const d of [20,40,80]) for (const [dx,dy] of [[d,0],[-d,0],[0,d],[0,-d]])
+          counts[move(cfg, id, Math.round(x+dx), Math.round(y+dy), false)]++;
+      }
+    }
+  assert.ok(counts.applied > 0);
+  t.diagnostic(JSON.stringify(counts));
+});
+
+test('automatic ports face the tank after mirroring both devices', () => {
+  for (const typ of ['schicht','getrennt']) for (const mode of modes) {
+    const card = new Card();
+    card.setConfig({ ...setup(typ, 'luft', mode, 50, 0), layout: { version: 2,
+      components: { wp: { x: -176, y: 150 }, fm: { x: -176, y: 14 } } } });
+    card._hass = { language: 'de', states: {} };
+    card._renderWithLayout();
+    assert.equal(card._layoutResult.status, 'applied', typ + mode);
+    assert.equal(card._drawnModel.components.wp.ports.return.direction, 'right');
+    assert.equal(card._drawnModel.components.fm.ports.supply.direction, 'right');
+  }
+});
+
+test('pinned valve positions and independently moved sources survive routing', () => {
+  for (const typ of types) for (const mode of modes) {
+    const cfg = setup(typ, 'sole', mode, 50, 0);
+    move(cfg, 'valve', 243, mode === 'ruecklauf' ? 250 : 126, true);
+    move(cfg, 'heat-source', 520, 404, true);
+  }
+});
