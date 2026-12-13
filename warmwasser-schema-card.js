@@ -869,6 +869,26 @@ function layoutNotice(code, de) {
     return (de ? `Das gespeicherte Layout enthält einen ungültigen Eintrag (${code}).` : `The saved layout contains an invalid entry (${code}).`) + shown;
   return (de ? 'Die gespeicherte Anordnung kann mit dieser Anlage derzeit nicht dargestellt werden.' : 'The saved arrangement cannot currently be displayed for this system.') + shown;
 }
+// Rank complete, compiled batches. Prioritise avoiding a run around an
+// entire component, even if several other pipes become a little longer.
+// Count each bridge once and ignore intermediate collinear escape points.
+function layoutRouteCost(routes) {
+  let score = 0, worst = 0, longest;
+  for (const [id, r] of Object.entries(routes)) {
+    const points = r.points.slice();
+    normalizeDirectedPolyline(points, []);
+    const distance = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    let length = 0;
+    for (let i = 1; i < points.length; i++) length += distance(points[i - 1], points[i]);
+    const excess = length - distance(points[0], points.at(-1));
+    if (excess > worst) { worst = excess; longest = id; }
+    score += length + 20 * (points.length - 2) + 60 * r.crossings.filter(c => c.bridge).length;
+  }
+  return { score: score + worst, detour: worst > 400, longest };
+}
+function cheaperLayout(a, b) {
+  return a.detour === b.detour ? a.score < b.score : !a.detour;
+}
 function layoutDiagramModel(c) {
   const base = diagramModel(c), parsed = parseLayout(c, base);
   if (parsed.status) return parsed;
@@ -886,31 +906,22 @@ function layoutDiagramModel(c) {
     const routes = routeDiagramConnections(model, routingIds);
     const bad = Object.values(routes).find((r) => r.status !== 'routed');
     if (bad) { failure ??= bad.code || bad.reason; return; }
-    let score = 0, longReturn = false;
-    for (const r of Object.values(routes)) {
-      let own = 0;
-      for (let i = 1; i < r.points.length; i++) own += Math.abs(r.points[i].x - r.points[i - 1].x) + Math.abs(r.points[i].y - r.points[i - 1].y);
-      // A pipe around other components is no readable arrangement (checked
-      // with the valve in the supply, where the room between valve and tanks is short).
-      const a = r.points[0], b = r.points.at(-1);
-      const excess = own - Math.abs(a.x - b.x) - Math.abs(a.y - b.y);
-      if (r === routes['fm-return'] && excess > 400) longReturn = true;
-      if (model.connections['wp-valve-supply'] && excess > 400) { failure ??= 'detour'; return; }
-      // Compare only compiled (collision-free) batches. Charge each bridge
-      // once and use the same bend cost as the orthogonal search.
-      const points = r.points.slice();
-      normalizeDirectedPolyline(points, []);
-      score += own + 20 * (points.length - 2) + 60 * r.crossings.filter(c => c.bridge).length;
-    }
+    const cost = layoutRouteCost(routes);
+    if (model.connections['wp-valve-supply'] && cost.detour) { failure ??= 'detour'; return; }
     model.layoutRoutes = routes;   // reused by the renderer
-    if (!best || (longReturn === best.longReturn ? score < best.score : !longReturn)) best = { model, score, longReturn };
+    if (!best || cheaperLayout(cost, best.cost)) best = { model, cost };
   };
   const preferred = layoutVariant(c, parsed, {});
   if (preferred.components.wp && !Object.keys(parsed.ports).length &&
       (!preferred.components.fm || preferred.fmLeft === preferred.wpLeft)) {
-    for (const plan of layoutPlans(preferred, parsed.components.valve)) evaluate(layoutVariant(c, parsed, { plan }));
+    for (const plan of layoutPlans(preferred, parsed.components.valve)) {
+      // Moving the valve above the pump adds a loop or swaps its outlets.
+      // Only explore this family if the parallel channels did not fit.
+      if (plan.valveSide && best && !best.cost.detour) continue;
+      evaluate(layoutVariant(c, parsed, { plan }));
+    }
   }
-  if (!best || best.longReturn) evaluate(preferred);
+  if (!best || best.cost.detour) evaluate(preferred);
   const hot = preferred.components[c.typ === 'getrennt' ? 'hot-tank' : 'tank'];
   const overlaps = (id) => { const b = preferred.components[id]; return !!b && b.origin.x < hot.origin.x + hot.bounds.width && hot.origin.x < b.origin.x + b.bounds.width; };
   // Only an ambiguous side (module or heat pump above/below the tank) tries
@@ -982,8 +993,8 @@ function layoutVariant(c, parsed, flip) {
   }
   // At low tank splits the heater terminal blocks one of the two port
   // escapes. Spread the stubs vertically for the automatic layout only.
-  if (fm && split && pump && model.components['upper-heater'] && !Object.keys(parsed.ports).length) {
-    const supply = hot.ports['wp-supply'], ret = hot.ports['fm-return'];
+  if (split && pump && model.components['upper-heater'] && !Object.keys(parsed.ports).length) {
+    const supply = hot.ports['wp-supply'], ret = hot.ports['fm-return'] || hot.ports['wp-return'];
     const room = 11 + 13 + 1; // terminal half height, clearance and margin
     if (ret.y - supply.y < room * 2) {
       const shift = (port, y) => {
@@ -992,7 +1003,7 @@ function layoutVariant(c, parsed, flip) {
         port.y = y;
       };
       shift(supply, ret.y - room * 2);
-      shift(hot.ports['fm-supply'], Math.min(hot.ports['fm-supply'].y, supply.y - 20));
+      if (fm) shift(hot.ports['fm-supply'], Math.min(hot.ports['fm-supply'].y, supply.y - 20));
       hot.routingAreas = [{ ...hot.bounds }, ...Object.values(hot.ports).filter(p => p.stub).map(p => ({ ...p.stub }))];
       const heater = model.components['upper-heater'];
       heater.origin.y = hot.origin.y + ret.y - room - 13;
@@ -1051,8 +1062,10 @@ function layoutVariant(c, parsed, flip) {
         if (flip.plan) {
           // The guided upper return arrives horizontally. Keep the lower leg
           // long enough to turn towards the tank without doubling back.
-          return y <= end('wp-lower-return') - 20 && open.includes(away) && open.includes('bottom')
-            ? { x, y, upper: away, lower: 'bottom' } : null;
+          const dy = end('wp-lower-return') - y;
+          const lower = dy < 0 ? 'top' : 'bottom';
+          return Math.abs(dy) >= 20 && open.includes(away) && open.includes(lower)
+            ? { x, y, upper: away, lower } : null;
         }
         const wish = (dy) => [dy < 0 ? 'top' : 'bottom', away, dy < 0 ? 'bottom' : 'top'].filter((d) => open.includes(d));
         const upper = wish(end('wp-upper-return') - y), lower = wish(end('wp-lower-return') - y);
@@ -1918,7 +1931,12 @@ function routeDiagramConnections(model, ids, options = {}) {
     const displacedSource = sourceIds.includes(id) && resolved[0].x !== resolved.at(-1).x;
     const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: !!model.layoutGuides && !displacedSource,
       vias: model.layoutGuides?.[id] || resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
-    if (routed.status !== 'routed') { result[id] = routed; continue; }
+    if (routed.status !== 'routed') {
+      // A guided plan is atomic. No consumer can use its partial paths.
+      if (model.layoutGuides) return Object.fromEntries(ids.map(key => [key, routed]));
+      result[id] = routed;
+      continue;
+    }
     const role = resolved[0].role === 'supply' && resolved.at(-1).role === 'supply' ? 'supply' : 'neutral';
     const nodes = resolved.map(p => ({ ref:p.ref, x:p.x, y:p.y }));
     // A crossing can lie on a straight escape lead or search waypoint.
@@ -1997,7 +2015,19 @@ function sequentialLayoutRoutes(candidates, obstacles) {
       if (seen.has(signature)) break;
       seen.add(signature);
       const result = attempt(order, crossing);
-      if (result.compiled) return result.compiled;
+      if (result.compiled) {
+        const cost = layoutRouteCost(result.compiled.routes);
+        if (!cost.detour) return result.compiled;
+        // A short pipe can take the only direct corridor. Give the pipe
+        // with the largest excess first choice once, then compare both
+        // complete arrangements. Keep the valid original on any failure.
+        const first = order.find(c => c.id === cost.longest);
+        if (first && first !== order[0]) {
+          const retry = attempt([first, ...order.filter(c => c !== first)], true);
+          if (retry.compiled && cheaperLayout(layoutRouteCost(retry.compiled.routes), cost)) return retry.compiled;
+        }
+        return result.compiled;
+      }
       const failed = order.find((c) => c.id === result.failed);
       if (!failed) break;
       order = [failed, ...order.filter((c) => c !== failed)];

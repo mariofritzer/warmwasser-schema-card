@@ -102,3 +102,22 @@ test('pinned valve positions and independently moved sources survive routing', (
     move(cfg, 'heat-source', 520, 404, true);
   }
 });
+
+// Exercise the entire batch, including both source pipes when present.
+// The same deep move must work with external and integrated hot water.
+for (const typ of [...types, 'kombi', 'hygiene']) {
+  test(`lowering the pump by 120 keeps short routes: ${typ}`, () => {
+    for (const pump of pumps) for (const mode of modes) for (const trennung of [35, 50]) {
+      const cfg = setup(typ, pump, mode, trennung, 3);
+      if (types.includes(typ)) move(cfg, 'wp', 330, 270, true);
+      move({ ...cfg, fm: undefined }, 'wp', 330, 270, true);
+    }
+  });
+}
+
+test('return valve uses the space above the pump when a heater blocks the inner lane', () => {
+  for (const typ of ['schicht', 'trennblech']) for (const y of [270, 310]) {
+    const cfg = setup(typ, 'sole', 'ruecklauf', 60, 3);
+    move(cfg, 'wp', 330, y, true);
+  }
+});
