@@ -17,7 +17,7 @@
        receives each emitted configuration like Home Assistant would.
        `?selftest=1` runs automated pointer checks and prints RESULT. -->
   <h1>Layout-Editor (Beta)</h1>
-  <p><button id="split">Getrennte Speicher + FM</button> <button id="single">Schichtspeicher + FM</button> <button id="wp">Mit Luft-Wärmepumpe</button> <button id="wp-sole">Mit Sole-WP</button> <button id="wp-water">Mit Wasser-WP</button> <button id="hs">Mit Heizstäben</button> <button id="wp-meter">WP mit Wärmemengenzähler (nicht unterstützt)</button></p>
+  <p><button id="split">Getrennte Speicher + FM</button> <button id="single">Schichtspeicher + FM</button> <button id="wp">Mit Luft-Wärmepumpe</button> <button id="wp-sole">Mit Sole-WP</button> <button id="wp-water">Mit Wasser-WP</button> <button id="kombi">Kombispeicher</button> <button id="hygiene">Hygienespeicher</button> <button id="hs">Mit Heizstäben</button> <button id="wp-meter">WP mit Wärmemengenzähler (nicht unterstützt)</button></p>
   <main><div id="editor"></div><div><div id="card"></div><pre id="config"></pre></div></main>
   <pre id="result"></pre>
   <script>window.onerror = (m, f, l, c, e) => { document.getElementById('result').textContent += 'RESULT ONERROR ' + m + ' ' + l + ':' + c + ' ' + (e && e.stack); };</script>
@@ -50,6 +50,8 @@
     const source = (typ) => ({ wp: { leistung: 'sensor.wp', typ, quelle_ein: 'sensor.ein', quelle_aus: 'sensor.aus' } });
     document.getElementById('wp-sole').onclick = () => install(base('getrennt', source('sole')));
     document.getElementById('wp-water').onclick = () => install(base('getrennt', source('wasser')));
+    for (const typ of ['kombi','hygiene']) document.getElementById(typ).onclick = () =>
+      install(base(typ, { fm: undefined, ...source('sole') }));
     document.getElementById('hs').onclick = () => install(base('getrennt', { wp: { leistung: 'sensor.wp' }, heizstab_oben: { leistung: 'sensor.hs' }, heizstab_unten: { leistung: 'sensor.hs2' } }));
     document.getElementById('wp-meter').onclick = () => install(base('getrennt', { wp: { leistung: 'sensor.wp', wmz: 'sensor.wp' } }));
     install(base('getrennt', { ...(new URLSearchParams(location.search).has('wp') ? (['sole', 'wasser'].includes(new URLSearchParams(location.search).get('wp')) ? source(new URLSearchParams(location.search).get('wp')) : { wp: { leistung: 'sensor.wp' } }) : {}), ...(new URLSearchParams(location.search).has('hs') ? { heizstab_oben: { leistung: 'sensor.hs' }, heizstab_unten: { leistung: 'sensor.hs2' } } : {}), ...(new URLSearchParams(location.search).has('demo') ? { layout: JSON.parse(new URLSearchParams(location.search).get('demo') || '{"version":2,"components":{"fm":{"x":380,"y":74},"buffer-tank":{"x":222,"y":203}}}') } : {}) }));
@@ -148,6 +150,14 @@
       check('without beta option layout is ignored', card._layoutResult === null && !editor._preview);
       editor.setConfig({ ...config, layout_editor_beta: true });
       check('enabling the option in YAML shows the editor section', !!editor._preview);
+      for (const typ of ['kombi', 'hygiene']) {
+        document.getElementById(typ).click();
+        check(typ + ' offers no FM', !Array.from(editor._componentSelect.options).some(o => o.value === 'fm'));
+        await drag('wp', 40, 0);
+        check(typ + ' moves pump without FM', card._layoutResult?.status === 'applied' && config.layout?.components.wp.x === 370, layout());
+        await drag('tank', -40, 0);
+        check(typ + ' moves domestic ports', card._drawnModel.components['domestic-boundary'].origin.x === 110 + config.layout?.components.tank?.x - 72, layout());
+      }
       document.getElementById('result').textContent = 'RESULT ' + out.join(' | ');
     }
     // ?zoom=<steps> clicks + (positive) or − (negative) (for screenshots).

@@ -419,3 +419,62 @@ test('lowering a brine pump beside a stratified tank keeps the FM return on the 
     }
   }
 });
+
+for (const typ of ['kombi', 'hygiene', 'schicht', 'trennblech', 'getrennt']) {
+  test(`layouts without a fresh water module: ${typ}`, () => {
+    const tank = typ === 'getrennt' ? 'hot-tank' : 'tank';
+    for (const pump of ['luft', 'sole', 'wasser']) for (const mode of ['ruecklauf', 'gemeinsam', 'getrennt']) {
+      const wp = { typ: pump, leistung: 'sensor.wp',
+        ...(mode === 'ruecklauf' ? {} : { ventil_position: 'vorlauf', ruecklauf_anbindung: mode }),
+        ...(pump === 'luft' ? {} : { quelle_ein: 'sensor.top', quelle_aus: 'sensor.bottom' }) };
+      for (const [id, position] of [['wp', { x: 370, y: 150 }], [tank, { x: 32, y: 14 }]]) {
+        const { card, html } = render(config({ fm: undefined, wp, ...at({ [id]: position }) }, typ));
+        assert.equal(card._layoutResult.status, 'applied', JSON.stringify([typ,pump,mode,id,card._layoutResult]));
+        const m = card._drawnModel;
+        assert.deepEqual(plain(m.components[id].origin), position);
+        assert.equal(m.components.fm, undefined);
+        assert.ok(!m.layoutRoutes['fm-return'] && !m.layoutRoutes['fm-supply']);
+        assert.ok(m.layoutRoutes['wp-upper-return'] && m.layoutRoutes['wp-lower-supply']);
+        assert.ok(html.includes(m.layoutRoutes['wp-upper-return'].path));
+        assert.doesNotMatch(html, /undefined|NaN|Infinity/);
+        if (pump !== 'luft') assert.ok(m.layoutRoutes['source-in'] && m.layoutRoutes['source-out']);
+      }
+    }
+  });
+}
+
+for (const typ of ['kombi','hygiene']) {
+  test(`${typ}: domestic pipes and internal exchanger follow a moved tank without a pump`, () => {
+    const { card, html } = render(config({ fm: undefined, ...at({ tank: { x: 112, y: 54 } }) }, typ));
+    assert.equal(card._layoutResult.status, 'applied');
+    const m = card._drawnModel;
+    for (const id of ['domestic-inner','domestic-boundary','tank-feet']) {
+      const b = m.components[id];
+      assert.equal(b.origin.x, b.baseOrigin.x + 40);
+      assert.equal(b.origin.y, b.baseOrigin.y + 40);
+    }
+    assert.ok(html.includes('M150 14V58'));
+    assert.deepEqual(plain(m.layoutRoutes), {});
+    assert.equal(render(config(at({ fm: { x: 380, y: 14 } }), typ)).card._layoutResult.code, 'unknown-id');
+  });
+  test(`${typ}: valve and heat source can be positioned independently`, () => {
+    for (const mode of ['gemeinsam','getrennt','ruecklauf']) {
+      const wp = { typ: 'sole', quelle_ein: 'sensor.top', quelle_aus: 'sensor.bottom',
+        ...(mode === 'ruecklauf' ? {} : { ventil_position: 'vorlauf', ruecklauf_anbindung: mode }) };
+      for (const [id,pos] of [['valve',{x:240,y:126}],['heat-source',{x:520,y:404}]]) {
+        const { card } = render(config({ fm: undefined, wp, ...at({ [id]: pos }) }, typ));
+        assert.equal(card._layoutResult.status, 'applied', JSON.stringify([typ,id,mode,card._layoutResult]));
+        assert.deepEqual(plain(card._drawnModel.components[id].origin), pos);
+      }
+    }
+  });
+}
+
+test('a tank-only layout ignores unused module labels and retains equipment restrictions', () => {
+  const cfg = config({ fm: undefined, name_fm: 'Unused', ...at({ tank: {x: 112, y: 54} }) }, 'schicht');
+  assert.equal(render(cfg).card._layoutResult.status, 'applied');
+  for (const extra of [{ wp: { wmz: 'sensor.meter' } }, { solar: { pumpe: 'sensor.pump' } },
+    { heizkreise: [{ name: 'Kreis', pumpe: 'sensor.pump' }] }]) {
+    assert.equal(render({ ...cfg, ...extra }).card._layoutResult.code, 'unsupported-configuration');
+  }
+});
