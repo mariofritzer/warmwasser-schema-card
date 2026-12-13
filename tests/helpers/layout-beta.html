@@ -144,6 +144,10 @@
         Object.keys(card._drawnModel.layoutRoutes).includes('source-out'), layout());
       editor._selected = 'heat-source'; editor._layoutControls();
       check('heat source has no port side selection', editor._portControls.querySelectorAll('select').length === 0 && /Wärmequelle/.test(editor._componentSelect.selectedOptions[0].textContent));
+      install(base('schicht', { ...source('sole'), heizstab_oben: { leistung: 'sensor.hs' }, heizstab_unten: { leistung: 'sensor.hs' } }));
+      await drag('wp', 0, 120);
+      check('lowering the brine pump keeps the FM return beside the tank', config.layout?.components.wp.y === 270 &&
+        card._layoutResult?.status === 'applied' && card._drawnModel.layoutRoutes['fm-return'].points.every(p => p.x >= 137 && p.y >= 90), layout());
       install(base('getrennt', { wp: { leistung: 'sensor.wp', wmz: 'sensor.wp' } }));
       check('unsupported configuration offers no component', editor._componentSelect.options.length === 1);
       install({ ...base('getrennt'), layout_editor_beta: undefined, layout: { version: 2, components: { fm: { x: 380, y: 74 } } } });

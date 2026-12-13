@@ -973,7 +973,7 @@ function layoutVariant(c, parsed, flip) {
   model.wpLeft = wp ? flip.wp ?? center(wp) < center(hot) : false;   // tank heat-pump ports on the left
   const auto = (id, name) => id === 'fm' ? (model.fmLeft ? 'right' : 'left')
     : id === 'wp' ? (model.wpLeft ? 'right' : 'left')
-    : id === 'valve' ? (center(wp) < center(model.components.valve) ? 'left' : 'right')
+    : id === 'valve' ? flip.plan?.valveSide ?? (center(wp) < center(model.components.valve) ? 'left' : 'right')
     : name.startsWith('fm-') ? (model.fmLeft ? 'left' : 'right') : (model.wpLeft ? 'left' : 'right');
   for (const [id, comp] of Object.entries(model.components)) for (const [name, port] of Object.entries(comp.ports)) {
     if (!port.sides) continue;
@@ -1071,6 +1071,11 @@ function layoutVariant(c, parsed, flip) {
     }
   }
   if (flip.plan) {
+    if (flip.plan.swapReturns) {
+      model.connections['wp-upper-return'].to = 'valve.lower';
+      model.connections['wp-lower-return'].to = 'valve.upper';
+      model.valveSwapped = true;
+    }
     model.layoutGuides = flip.plan.guides;
     if (model.junctions['return-junction']) model.layoutGuides['wp-upper-return'].at(-1).y = model.junctions['return-junction'].y;
   }
@@ -1142,6 +1147,18 @@ function* layoutPlans(model, pinned) {
     } else {
       const top = at('wp.upper-supply');
       const cross = fm ? Math.max(y + 20, parts.fm.origin.y + parts.fm.bounds.height + 14) : supply.y;
+      const low = at('wp.lower-supply');
+      const half = valve.bounds.height / 2;
+      if (!pinned && !spread && low.y > vy - half - 14) {
+        // Follow the lower supply until the lower return needs its lead.
+        const below = Math.max(buffer.y, low.y) + half + 14;
+        if (below <= lower.y - half - 16) vy = below;
+        else {
+          const gap = { guides, lane, width, cross, upper, lower, buffer, supply, top, low, outlet, point, D, sign };
+          yield* parallelReturnPlans(model, gap);
+          yield* raisedValvePlans(model, gap);
+        }
+      }
       const riser = upper.y - cross < 18 ? center + 18 : center;
       guides['wp-upper-supply'] = [{ x: top.x, y: cross }, point(riser, cross), point(riser, supply.y)];
       guides['wp-lower-supply'] = [point(width - 26, buffer.y)];
@@ -1149,6 +1166,78 @@ function* layoutPlans(model, pinned) {
         legend = {x: model.legendOffset.x + sign * 120, y: model.legendOffset.y};
     }
     yield { guides, legend, spread, valve: { x: X(center) - (sign > 0 ? 34 : 15), y: vy - valve.bounds.height / 2 } };
+  }
+}
+
+// Pack the valve and a pair of parallel pipes into the free space.
+// The FM can pass on either side of the valve. On the outside it needs
+// room for a bridge across the side outlet before that pipe turns.
+function* parallelReturnPlans(model, { guides, lane, width, cross, upper, lower, buffer, supply, top, outlet, point, D, sign }) {
+  const { valve, fm } = model.components;
+  const half = valve.bounds.height / 2, span = valve.bounds.width;
+  const charge = width - 18, feed = charge - 12;
+  const first = Math.max(upper.y + half + 16, buffer.y + half + 14);
+  const last = lower.y - half - 16;
+  if (first > last) return;
+  for (const outside of fm ? [false, true] : [false]) {
+    const track = outside ? feed - 20 : lane;
+    const limit = (outside ? track - 14 : feed - 16) - span;
+    // Keep the motor clear of the tank. Heater terminals can cut the
+    // usable interval in two, so also try the opposite end of the gap.
+    const near = Math.max(4, D(lower.x) + 4, fm && !outside ? lane + 14 : 0);
+    if (near > limit || (outside && track < lane)) continue;
+    const axis = near + 34;
+    const paths = { ...guides,
+      'wp-upper-supply': [{ x: top.x, y: cross }, point(axis, cross), point(axis, supply.y)],
+      'wp-lower-supply': [point(charge, buffer.y)]
+    };
+    if (outside) {
+      const [bend, start, end] = guides['fm-return'];
+      paths['fm-return'] = [bend, point(track, start.y), point(track, end.y)];
+    }
+    for (const y of new Set([first, last])) {
+      const x = point(near, y).x - (sign > 0 ? 0 : span);
+      yield { valve: { x, y: y - half }, guides: { ...paths, 'wp-valve-return': [point(feed, y), point(feed, outlet.y)] } };
+    }
+  }
+}
+
+// When the pump drops below the tank ports, use the space above it.
+// Reserve parallel tracks from the tank outwards for the FM, tank return,
+// supplies and valve feed. A crossing needs 8 + 6 + 5 + 1 units to a bend.
+function* raisedValvePlans(model, { guides, lane, width, cross, upper, lower, buffer, supply, top, low, outlet, point, D, sign }) {
+  const { valve, fm } = model.components;
+  const room = 20, lead = 16, half = valve.bounds.height / 2;
+  const side = sign > 0 ? 'left' : 'right';
+  const face = valve.ports.wp.sides[side].siblings.upper;
+  const nose = sign > 0 ? face : valve.bounds.width - face;
+  const tankTrack = lane + 24; // adjacent bridges need more than two 11-unit envelopes
+  for (const swapReturns of [false, true]) {
+    const vy = upper.y + (swapReturns ? -1 : 1) * (half + lead);
+    const turn = vy + (swapReturns ? -1 : 1) * (half + lead);
+    const elbow = swapReturns ? upper.y + room : vy + half + 14;
+    if (elbow > top.y - 18 || turn >= lower.y || (swapReturns && turn < supply.y + room)) continue;
+    // The upper leg may pass alongside the FM, or below its padded edge.
+    const edge = fm && turn < fm.origin.y + fm.bounds.height + 14
+      ? D(fm.origin.x + (sign > 0 ? 0 : fm.bounds.width)) - 14 : Infinity;
+    const axis = Math.min(width, edge, D(top.x) - room);
+    const feed = axis - nose - lead;
+    const charge = feed - 23;
+    if (charge < tankTrack + room) continue;
+    const paths = { ...guides,
+      'wp-valve-return': [point(feed, vy), point(feed, outlet.y)],
+      'wp-lower-return': [point(tankTrack, lower.y), point(tankTrack, turn), point(axis, turn)],
+      'wp-lower-supply': [point(charge, low.y), point(charge, buffer.y)]
+    };
+    if (swapReturns) {
+      paths['wp-upper-supply'] = [{ x: top.x, y: elbow }, point(charge, elbow), point(charge, supply.y)];
+    } else {
+      const around = Math.max(D(top.x) + room, axis + valve.bounds.width - nose + 14);
+      paths['wp-upper-supply'] = [{ x: top.x, y: elbow }, point(around, elbow), point(around, cross), point(charge, cross), point(charge, supply.y)];
+    }
+    yield { guides: paths, swapReturns, valveSide: side,
+      valve: { x: point(axis, vy).x - face, y: vy - half },
+      legend: { x: model.legendOffset.x + sign * 120, y: model.legendOffset.y } };
   }
 }
 
