@@ -407,7 +407,7 @@ for (const typ of ['schicht', 'trennblech']) for (const pump of ['luft', 'sole']
 }
 
 test('lowering a brine pump beside a stratified tank keeps the FM return on the near side', () => {
-  for (const ventil_position of ['ruecklauf', 'vorlauf']) for (const y of [170, 190]) {
+  for (const ventil_position of ['ruecklauf', 'vorlauf']) for (const y of (ventil_position === 'ruecklauf' ? [170, 190, 215, 270] : [170, 190])) {
     const wp = { typ: 'sole', ventil_position, quelle_ein: 'sensor.top', quelle_aus: 'sensor.bottom' };
     const cfg = withHeaters({ wp, speicher: { typ: 'schicht' } }, { wp: { x: 330, y } });
     const { card } = render(cfg);
