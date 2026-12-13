@@ -1059,7 +1059,10 @@ function layoutVariant(c, parsed, flip) {
       const end = (id) => { const [owner, name] = model.connections[id].from.split('.'), b = model.components[owner]; return b.origin.y + b.ports[name].y; };
       const choose = (x, y) => {
         if (!clear(x, y, x, y)) return null;
-        const open = ['top', 'bottom', away].filter((d) => clear(x, y, x + vectors[d][0] * 40, y + vectors[d][1] * 40));
+        // With the module on the far side the tee moves toward the
+        // tank. Reserve the actual 20-unit lead on its horizontal leg.
+        const reach = flip.plan?.outside ? 20 : 40;
+        const open = ['top', 'bottom', away].filter((d) => clear(x, y, x + vectors[d][0] * reach, y + vectors[d][1] * 40));
         if (flip.plan) {
           // The guided upper return arrives horizontally. Keep the lower leg
           // long enough to turn towards the tank without doubling back.
@@ -1073,7 +1076,7 @@ function layoutVariant(c, parsed, flip) {
         for (const u of upper) for (const l of lower) if (u !== l) return { x, y, upper: u, lower: l };
         return null;
       };
-      const distances = flip.plan?.spread ? [50, 40, 60] : [40, 50, 60];
+      const distances = flip.plan?.outside ? [60, 50, 40] : flip.plan?.spread ? [50, 40, 60] : [40, 50, 60];
       const spot = [0, 10, -10, 20, -20, 30, -30, 40, -40, 50, -50, 60, -60].flatMap((dy) => distances.map((dx) => [px + sign * dx, py + dy]))
         .reduce((found, [x, y]) => found || choose(x, y), null) || { x: px + sign * 40, y: py, upper: flip.plan ? away : 'top', lower: 'bottom' };
       junction.x = spot.x; junction.y = spot.y;
@@ -1120,11 +1123,15 @@ function* layoutPlans(model, pinned) {
     .flatMap(b => b.routingAreas.map(r => D(b.origin.x + r.x + (sign > 0 ? r.width : 0)) + 14)));
   const max = width - 34 - valve.bounds.width - 14;
   // In a wide gap prefer the normal straight valve feed, also when mirrored.
-  if (max < min || width > 2 * parts.wp.bounds.width) return;
+  // A narrow gap can still fit the valve against the tank when the
+  // module return passes on the pump side of the valve.
+  const narrow = max < min;
+  if (width > 2 * parts.wp.bounds.width || (narrow && (forward || split || !fm))) return;
   const tight = forward && upper.y - supply.y < 86;
   // Compare a compact run and a more widely spaced run. Change the
   // valve height and the preferred tee distance as well as the lateral gap.
   for (const spread of [false, true]) {
+    if (narrow && spread) break;
     const lane = spread ? Math.min(max, min + 8) : min;
     const center = pinned ? D(at('valve.upper').x) : Math.min(max + 48, lane + (spread ? 48 : 55), tight && fm ? D(fm.x) - 48 : Infinity);
     let vy = forward
@@ -1140,57 +1147,108 @@ function* layoutPlans(model, pinned) {
       const aboveY = inlet.y === feed.y ? feed.y - 20 : feed.y - Math.min(20, (feed.y - inlet.y) / 2);
       y = above ? aboveY
         : Math.max(tight ? supply.y : fm.y, supply.y + 20);
+      // If the pump's top escape is too low to fit a bridge between
+      // the two bends, cross its supply on the vertical FM leg instead.
+      if (!forward) {
+        const elbow = at('wp.upper-supply').y - 18;
+        if (fm.y <= elbow - 20 && y > elbow - 17) y = Math.max(y, elbow + 20);
+      }
       if (tight && !above) vy = y + 34;
-      const bend = D(fm.x) - (tight ? 20 : 28);
       const tankEnd = at(edges['fm-return'].to);
+      // A raised hot tank can put its return almost level with the
+      // module outlet. Turn at the module to leave the WP return clear.
+      const rise = split && !forward && tankEnd.y < y && upper.y - y < 14;
+      if (rise) y = tankEnd.y;
+      const bend = D(fm.x) - (rise ? 18 : tight ? 20 : 28);
       guides['fm-return'] = [point(bend, y), point(lane, y), point(lane, split ? tankEnd.y : lower.y + 20)];
       if (inlet.y > feed.y) guides['fm-supply'] = [point(D(inlet.x) - 18, feed.y)];
       else if (inlet.y < feed.y) guides['fm-supply'] = [point(lane + 32, inlet.y)];
     }
     if (pinned) vy = at('valve.wp').y;
+    // A fixed valve may block the inner run even with the lane at
+    // its minimum. Clear the side outlet and cross its horizontal feed.
+    const outside = fm && !split && (narrow || (pinned && center - 34 < lane + 14));
+    if (outside) {
+      const track = center + 15 + 14;
+      const [bend, start, end] = guides['fm-return'];
+      guides['fm-return'] = [bend, point(track, start.y), point(track, end.y)];
+    }
     let legend;
     if (forward) {
       const end = outlet.y;
       const separate = !edges['wp-return'];
-      const track = lane + 24;
+      // If the module passes the side outlet, turn at the pump
+      // before crossing it. The tee must also stay inside that run.
+      if (outside) guides['wp-valve-supply'] = [point(width - 18, vy)];
+      const track = outside ? lane + 12 : lane + 24;
       guides['wp-upper-return'] = [point(track, upper.y), point(track, buffer.y + 24)];
       if (separate && end > lower.y - 18) guides['wp-upper-return'].push(point(track + 28, buffer.y + 24), point(track + 28, end));
       else guides['wp-upper-return'].push(point(track, end));
       if (upper.y < vy + 28) guides['wp-upper-return'].splice(0, 1, point(lane, upper.y), point(lane, vy + 30), point(track, vy + 30));
-      if (separate) guides['wp-lower-return'] = [point(lane + 24, lower.y), point(lane + 24, at('wp.return-lower').y)];
+      if (separate) guides['wp-lower-return'] = [point(track, lower.y), point(track, at('wp.return-lower').y)];
     } else {
       const top = at('wp.upper-supply');
-      const cross = fm ? Math.max(y + 20, parts.fm.origin.y + parts.fm.bounds.height + 14) : supply.y;
+      const cross = fm ? Math.min(top.y - 18, Math.max(y + 20, parts.fm.origin.y + parts.fm.bounds.height + 14)) : supply.y;
       const low = at('wp.lower-supply');
       const half = valve.bounds.height / 2;
       if (!pinned && !spread && low.y > buffer.y) {
         // Follow the lower supply until the lower return needs its lead.
-        const below = Math.max(buffer.y, low.y) + half + 14;
+        const below = low.y + half + 14;
+        const last = lower.y - half - 16;
         const gap = { guides, lane, width, cross, upper, lower, buffer, supply, top, low, outlet, point, D, sign };
         yield* parallelReturnPlans(model, gap);
-        if (below <= lower.y - half - 16) vy = Math.max(vy, below);
-        else yield* raisedValvePlans(model, gap);
+        if (below <= last) vy = Math.max(vy, below);
+        else {
+          yield* raisedValvePlans(model, gap);
+          // At the last possible height, two 5-unit half strokes
+          // can still fit if the supply turns beyond the valve body.
+          if (low.y + 10 <= last) vy = last;
+        }
       }
-      const riser = upper.y - cross < 18 ? center + 18 : center;
+      const riser = !outside && upper.y - cross < 18 ? center + 18 : center;
       guides['wp-upper-supply'] = [{ x: top.x, y: cross }, point(riser, cross), point(riser, supply.y)];
-      guides['wp-lower-supply'] = [point(width - 26, buffer.y)];
+      // A lowered buffer needs separate vertical runs for the supply
+      // and the return. Leave 13 units beside the 18-unit port escape.
+      const offset = buffer.y >= outlet.y - 10 ? 18 + 13 : 26;
+      guides['wp-lower-supply'] = [point(width - offset, buffer.y)];
       if (fm && top.x >= 356 + model.legendOffset.x && top.x <= 474 + model.legendOffset.x && top.y < 169 + model.legendOffset.y)
         legend = {x: model.legendOffset.x + sign * 120, y: model.legendOffset.y};
     }
-    yield { guides, legend, spread, valve: { x: X(center) - (sign > 0 ? 34 : 15), y: vy - valve.bounds.height / 2 } };
+    yield { guides, legend, spread, outside, valve: { x: X(center) - (sign > 0 ? 34 : 15), y: vy - valve.bounds.height / 2 } };
   }
 }
 
 // Pack the valve and a pair of parallel pipes into the free space.
 // The FM can pass on either side of the valve. On the outside it needs
 // room for a bridge across the side outlet before that pipe turns.
-function* parallelReturnPlans(model, { guides, lane, width, cross, upper, lower, buffer, supply, top, outlet, point, D, sign }) {
+function* parallelReturnPlans(model, { guides, lane, width, cross, upper, lower, buffer, supply, top, low, outlet, point, D, sign }) {
   const { valve, fm } = model.components;
   const half = valve.bounds.height / 2, span = valve.bounds.width;
   const charge = width - 18, feed = charge - 12;
   const first = Math.max(upper.y + half + 16, buffer.y + half + 14);
   const last = lower.y - half - 16;
   if (first > last) return;
+  // The heater can force the motor farther into the gap. Stagger the
+  // two pump pipes so the feed has room for a bridge at the valve and
+  // the supply can still turn outside its own padded connector.
+  const feedTurn = first + 17, supplyTurn = low.y - 20;
+  if (fm && model.components['lower-heater'] && supplyTurn - feedTurn >= 15) {
+    const near = lane - 14 + LAYOUT_MARGIN;
+    const track = near + span + 14;
+    const bridgeEnd = track + 17;
+    const wall = D(model.components.wp.origin.x + (sign > 0 ? 0 : model.components.wp.bounds.width)) - 14;
+    if (bridgeEnd + 12 <= wall && bridgeEnd > feed) {
+      const axis = near + 34;
+      const [bend, start, end] = guides['fm-return'];
+      const x = point(near, first).x - (sign > 0 ? 0 : span);
+      yield { valve: { x, y: first - half }, guides: { ...guides,
+        'fm-return': [bend, point(track, start.y), point(track, end.y)],
+        'wp-upper-supply': [{ x: top.x, y: cross }, point(axis, cross), point(axis, supply.y)],
+        'wp-lower-supply': [point(charge, supplyTurn), point(wall, supplyTurn), point(wall, buffer.y)],
+        'wp-valve-return': [point(bridgeEnd, first), point(bridgeEnd, feedTurn), point(feed, feedTurn), point(feed, outlet.y)]
+      } };
+    }
+  }
   for (const outside of fm ? [false, true] : [false]) {
     const track = outside ? feed - 20 : lane;
     const limit = (outside ? track - 14 : feed - 16) - span;
@@ -1958,8 +2016,9 @@ function routeDiagramConnections(model, ids, options = {}) {
     const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: !!model.layoutGuides && !displacedSource,
       vias: model.layoutGuides?.[id] || resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
     if (routed.status !== 'routed') {
-      // A guided plan is atomic. No consumer can use its partial paths.
-      if (model.layoutGuides) return Object.fromEntries(ids.map(key => [key, routed]));
+      // Beta layouts require the full batch. A blocked port also
+      // invalidates the unguided search, so skip the remaining pipes.
+      if (model.layoutRouting) return Object.fromEntries(ids.map(key => [key, routed]));
       result[id] = routed;
       continue;
     }
@@ -1979,7 +2038,15 @@ function routeDiagramConnections(model, ids, options = {}) {
       const pair = sequentialLayoutRoutes(source, obstacles);
       if (pair) for (const c of source) c.points = pair.routes[c.id].points;
     }
-    let compiled = compilePipeRoutes(model.layoutRouting ? candidates.map(({ endpoints, ...route }) => route) : candidates, { radius:8, bridgeRadius:6, halfWidth:5, obstacles });
+    const batchRoutes = model.layoutRouting ? candidates.map(({ endpoints, ...route }) => route) : candidates;
+    const compile = radius => compilePipeRoutes(batchRoutes, { radius, bridgeRadius:6, halfWidth:5, obstacles });
+    let compiled = compile(8);
+    // A 5-unit bend leaves room for a bridge 17 units from the turn.
+    // Keep the stroke, bridge and obstacle envelopes unchanged.
+    if (model.layoutGuides && compiled.code === 'crossing-near-corner') {
+      const compact = compile(5);
+      if (compact.status === 'routed') compiled = compact;
+    }
     // Experimental layouts only: independently routed pipes may share a
     // channel. Retry in sequence with earlier pipes as obstacles.
     if (compiled.status !== 'routed' && model.layoutRouting && !model.layoutGuides && candidates.length > 1 && candidates.length === ids.length) {
