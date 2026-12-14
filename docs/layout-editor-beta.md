@@ -99,19 +99,34 @@ Bei kleinen Warmwasserspeichern mit Heizstab kann sich der Abstand der oberen
 Anschlüsse ändern. Manuell gesetzte Ventile behalten ihre Position.
 Liegt der Puffer höher als der Warmwasserspeicher, versorgt der obere Ventilausgang den
 Puffer; die Stellungsanzeige des Ventils dreht mit.
-Zwischen Ventil und Speicher braucht es Platz für die Rohre; Anordnungen mit Rohren um
-andere Bauteile herum werden abgelehnt. Kann eine gespeicherte Anordnung nicht dargestellt werden,
-zeigt die Karte die Standardansicht mit einem kurzen Hinweis; die gespeicherten Werte
-bleiben erhalten.
+
+Beim Absenken der Wärmepumpe prüft der Editor, auf welcher Seite des Rücklaufventils
+der FM-Rücklauf Platz hat. Er berücksichtigt die Heizstäbe und den Platz für Bögen
+und Rohrbrücken. Ist der Zwischenraum zu eng, kann das automatische Ventil auch
+oberhalb der Wärmepumpe liegen. Die Anzeige folgt den angeschlossenen Rückläufen.
+Bei einem gemeinsamen Rücklauf kann die untere Leitung von oben oder unten zum
+Abzweig führen. Auch bei einem fest positionierten Ventil im Vor- oder Rücklauf
+kann der FM-Rücklauf auf der Pumpenseite vorbeiführen. Bei einer Kreuzung nahe
+einer Ecke prüft der Editor zusätzlich eine Variante mit engeren Bögen. Rohrbreite,
+Brückengröße und Mindestabstände bleiben dabei gleich.
+
+Der Editor vergleicht vollständige Leitungsführungen und gewichtet den größten
+Umweg zusätzlich. Die Suche ist begrenzt. Besonders bei hohen Trennungen oder
+manuell fixierten Bauteilen sind weiterhin Umwege möglich. Kann die Karte eine
+gespeicherte Anordnung nicht zeichnen, zeigt sie die Standardansicht mit einem
+kurzen Hinweis. Die gespeicherten Werte bleiben erhalten.
 
 ### Lokal testen
 
 `node --test tests/layout-matrix.test.cjs` prüft 270 Verschiebungen bei 35 und
-50 % Trennung. Mit `LAYOUT_MATRIX=all` läuft zusätzlich der lange Test über alle
+50 % Trennung sowie 144 Verschiebungen der Wärmepumpe um 120 Einheiten nach unten
+mit beiden Heizstäben. Diese prüfen alle fünf Speichertypen ohne FM und die drei
+kompatiblen Speichertypen mit FM. Weitere Tests prüfen 288 Verschiebungen des
+Rücklaufventils, Engstellen mit Heizstäben und verschobene Speicher. Mit `LAYOUT_MATRIX=all` läuft zusätzlich der lange Test über alle
 Bauteile, vier Richtungen, drei Entfernungen, acht Trennhöhen und vier
 Heizstabvarianten. Mit `LAYOUT_MATRIX=wp` lässt er sich auf ein Bauteil begrenzen.
 Die Auswertung trennt unzulässige Trennhöhen, Kollisionen, fehlende Rohrwege
-und Umwege. Die 270 Referenzpositionen müssen funktionieren.
+und Umwege.
 
 Repository mit `python3 -m http.server 8000` ausliefern und
 `http://localhost:8000/tests/helpers/layout-beta.html` öffnen. Die Seite simuliert
@@ -209,15 +224,30 @@ return, at the nearest free place. In tight spaces the editor compares
 automatic layouts, favouring shorter runs, fewer bridges and fewer bends. It may
 move the legend aside and adjust the upper port spacing on a small hot tank with
 a heater. A manually positioned valve stays put. With the buffer above the
-hot-water tank, the valve's upper outlet feeds the buffer; the valve indicator follows. Valve and tanks need room for
-the pipes between them; arrangements with pipes around other components are rejected. If a saved
-arrangement cannot be drawn, the card shows the standard diagram with a short notice
-and keeps the saved values.
+hot-water tank, the valve's upper outlet feeds the buffer; the valve indicator follows.
+
+When lowering the heat pump, the editor checks both sides of the return valve
+for a free module return path. It reserves space for heaters, bends and bridges.
+If the gap is too narrow, an automatic valve can move above the pump. The indicator
+follows the connected returns. With a combined return, the lower pipe can approach
+the tee from above or below. The module return can pass on the pump side of a
+fixed valve in either the supply or the return. When a crossing is close to a
+corner, the editor also tries tighter bends while keeping the pipe width, bridge
+size and minimum clearances unchanged.
+
+The editor compares complete pipe layouts and gives extra weight to the largest
+detour. The search is bounded. High splits and pinned components can still lead
+to long routes. If a saved arrangement cannot be drawn, the card shows the
+standard diagram with a short notice and keeps the saved values.
 
 ### Local test
 
 `node --test tests/layout-matrix.test.cjs` requires all 270 reference moves at
-35% and 50% splits to work. Set `LAYOUT_MATRIX=all` for the extended sweep across
+35% and 50% splits to work. Another 144 cases lower the pump by 120 units with
+both heaters on all five tank types without a module and all three compatible
+tank types with a module. Additional tests cover 288 return valve moves,
+tight spaces around heaters and displaced tanks.
+Set `LAYOUT_MATRIX=all` for the extended sweep across
 all components, four directions, three distances, eight split heights and four
 heater combinations. Use a component ID such as `LAYOUT_MATRIX=wp` to limit the
 sweep. It counts invalid splits, collisions, routing failures and detours separately.

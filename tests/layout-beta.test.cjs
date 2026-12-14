@@ -407,12 +407,22 @@ for (const typ of ['schicht', 'trennblech']) for (const pump of ['luft', 'sole']
 }
 
 test('lowering a brine pump beside a stratified tank keeps the FM return on the near side', () => {
-  for (const ventil_position of ['ruecklauf', 'vorlauf']) for (const y of [170, 190]) {
+  const steps = Array.from({ length: 32 }, (_, i) => 155 + 5 * i);
+  let previous;
+  for (const [ventil_position, positions] of [['vorlauf', [170, 190]], ['ruecklauf', steps]]) for (const y of positions) {
     const wp = { typ: 'sole', ventil_position, quelle_ein: 'sensor.top', quelle_aus: 'sensor.bottom' };
     const cfg = withHeaters({ wp, speicher: { typ: 'schicht' } }, { wp: { x: 330, y } });
     const { card } = render(cfg);
     assert.equal(card._layoutResult.status, 'applied', `${ventil_position} y=${y}`);
-    const points = card._drawnModel.layoutRoutes['fm-return'].points;
+    const m = card._drawnModel;
+    const points = m.layoutRoutes['fm-return'].points;
+    assert.equal(m.components.wp.origin.y, y);
+    if (ventil_position === 'ruecklauf') {
+      assert.equal(m.components['heat-source'].origin.y, y + 254);
+      assert.equal(Object.keys(m.layoutRoutes).length, 9);
+      if (previous) assert.deepEqual(plain(points), previous, 'FM route stays stable while lowering the pump');
+      previous = plain(points);
+    }
     for (let i = 1; i < points.length; i++) {
       assert.ok(points[i].x <= points[i-1].x && points[i].y >= points[i-1].y || i === points.length - 1,
         'only the final approach to the bottom connector may turn upwards');

@@ -102,3 +102,54 @@ test('pinned valve positions and independently moved sources survive routing', (
     move(cfg, 'heat-source', 520, 404, true);
   }
 });
+
+// Exercise the entire batch, including both source pipes when present.
+// The same deep move must work with external and integrated hot water.
+for (const typ of [...types, 'kombi', 'hygiene']) {
+  test(`lowering the pump by 120 keeps short routes: ${typ}`, () => {
+    for (const pump of pumps) for (const mode of modes) for (const trennung of [35, 50]) {
+      const cfg = setup(typ, pump, mode, trennung, 3);
+      if (types.includes(typ)) move(cfg, 'wp', 330, 270, true);
+      move({ ...cfg, fm: undefined }, 'wp', 330, 270, true);
+    }
+  });
+}
+
+test('keep short runs when a heater blocks the inner lane', () => {
+  for (const typ of ['schicht', 'trennblech']) for (const y of [270, 310]) {
+    const cfg = setup(typ, 'sole', 'ruecklauf', 60, 3);
+    move(cfg, 'wp', 330, y, true);
+  }
+});
+
+// These are the 288 fixed-valve moves with long detours in the #42 sweep.
+// Each move must retain the exact position and both ends of every pipe.
+for (const typ of ['schicht', 'trennblech']) {
+  test(`keep a short module return past a fixed return valve: ${typ}`, () => {
+    for (const pump of pumps) for (let heaters = 0; heaters < 4; heaters++) {
+      for (const split of [35, 40, 45, 50, 55]) {
+        const cfg = setup(typ, pump, 'ruecklauf', split, heaters);
+        const base = new Card();
+        base.setConfig(cfg);
+        const { x, y } = base._baseModel.components.valve.origin;
+        const offsets = split === 35 ? [-40, -20, 20, 40] : split < 50 ? [-20, 20, 40] : [20];
+        for (const dy of offsets) move(cfg, 'valve', x, Math.round(y + dy), true);
+      }
+    }
+  });
+
+  test(`tight pump gaps and displaced tank connections: ${typ}`, () => {
+    for (const pump of pumps) {
+      move(setup(typ, pump, 'ruecklauf', 50, 0), 'wp', 310, 150, true);
+      move(setup(typ, pump, 'ruecklauf', 60, 3), 'wp', 330, 230, true);
+      move(setup(typ, pump, 'ruecklauf', 65, 3), 'wp', 330, 190, true);
+      for (const mode of ['gemeinsam', 'getrennt'])
+        move(setup(typ, pump, mode, 50, 3), 'valve', 228, 126, true);
+      for (const y of [34, 54, 94]) move(setup(typ, pump, 'ruecklauf', 50, 3), 'tank', 72, y, true);
+    }
+  });
+}
+
+test('raising the hot tank keeps its return clear of the upper supply', () => {
+  for (const pump of pumps) move(setup('getrennt', pump, 'ruecklauf', 35, 0), 'hot-tank', 72, -6, true);
+});
