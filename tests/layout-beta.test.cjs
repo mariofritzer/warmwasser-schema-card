@@ -108,15 +108,14 @@ test('invalid entries, versions, ranges and configurations are reported', () => 
   assert.equal(code({ version: 2, ports: { 'fm.cold-water': { mode: 'auto' } } }), 'unknown-port');
   assert.equal(code({ version: 2, ports: { 'fm.supply': { mode: 'manual', side: 'top' } } }), 'invalid-side');
   assert.equal(code({ version: 2, ports: { 'fm.supply': { mode: 'fixed' } } }), 'invalid-mode');
-  assert.equal(code({ version: 2, components: { fm: { x: 380, y: 74 } } }, { wp: { leistung: 'sensor.wp', wmz: 'sensor.wp' } }), 'unsupported-configuration');
 });
 
-test('a long live value falls back and recovers on the next update', () => {
+test('a long live value fits the display without moving the module', () => {
   const card = new Card(); card.setConfig(config(at({ fm: { x: 380, y: 74 } })));
   card._hass = { ...hass, states: { ...hass.states, 'sensor.fm_temp': { state: '123456.789' } } };
-  card._renderWithLayout();
-  assert.deepEqual(plain(card._layoutResult), { status: 'unsupported', code: 'label-overflow' });
-  assert.equal(card._model, card._baseModel);
+  assert.match(card._renderWithLayout(), /textLength="46" lengthAdjust="spacingAndGlyphs"/);
+  assert.equal(card._layoutResult.status, 'applied');
+  assert.equal(card._drawnModel.components.fm.origin.x, 380);
   card._hass = hass;
   card._renderWithLayout();
   assert.equal(card._layoutResult.status, 'applied');
@@ -168,10 +167,11 @@ test('a module directly below the tank keeps the shorter side variant', () => {
 // Simple air-source heat pump: canonical wp (330,150), valve (228,268.5) at 50 % split.
 const withWp = (components) => config({ wp: { leistung: 'sensor.wp' }, ...at(components) });
 
-test('an air heat pump and its valve are movable; other heat pumps are not', () => {
+test('an air heat pump and its valve are movable; the meter follows the supply', () => {
   for (const [id, x, y] of [['wp', 450, 270], ['valve', 228, 428]]) assert.equal(render(withWp({ [id]: { x, y } })).card._layoutResult.status, 'applied', id);
-  const meter = render(config({ wp: { leistung: 'sensor.wp', wmz: 'sensor.wp' }, ...at({ wp: { x: 450, y: 270 } }) })).card._layoutResult;
-  assert.equal(meter.code, 'unsupported-configuration');
+  const meter = render(config({ wp: { leistung: 'sensor.wp', wmz: 'sensor.wp' }, ...at({ wp: { x: 450, y: 270 } }) }));
+  assert.equal(meter.card._layoutResult.status, 'applied');
+  assert.ok(meter.card._drawnModel.connections['wp-upper-supply'].via.includes('wp-meter-point'));
 });
 
 test('moving the heat pump routes all primary pipes with bridges where they cross', () => {
@@ -274,7 +274,8 @@ test('brine and water heat pumps offer the heat source; air heat pumps do not', 
   }
   assert.equal(render(withWp({ 'heat-source': { x: 560, y: 330 } })).card._layoutResult.code, 'unknown-id');
   const meter = render(withSource('sole', { wp: { x: 450, y: 270 } }, { wmz: 'sensor.wp' }));
-  assert.equal(meter.card._layoutResult.code, 'unsupported-configuration');
+  assert.equal(meter.card._layoutResult.status, 'applied');
+  assert.ok(meter.card._drawnModel.connections['wp-upper-supply'].via.includes('wp-meter-point'));
 });
 
 test('without its own position the heat source follows the heat pump and its pipes run straight', () => {
@@ -480,11 +481,169 @@ for (const typ of ['kombi','hygiene']) {
   });
 }
 
-test('a tank-only layout ignores unused module labels and retains equipment restrictions', () => {
+test('a tank-only layout ignores unused module labels and routes solar and heating groups', () => {
   const cfg = config({ fm: undefined, name_fm: 'Unused', ...at({ tank: {x: 112, y: 54} }) }, 'schicht');
   assert.equal(render(cfg).card._layoutResult.status, 'applied');
-  for (const extra of [{ wp: { wmz: 'sensor.meter' } }, { solar: { pumpe: 'sensor.pump' } },
-    { heizkreise: [{ name: 'Kreis', pumpe: 'sensor.pump' }] }]) {
-    assert.equal(render({ ...cfg, ...extra }).card._layoutResult.code, 'unsupported-configuration');
+  assert.equal(render({ ...cfg, wp: { wmz: 'sensor.meter' } }).card._layoutResult.code, 'collision');
+  const solar = render({ ...cfg, wp: { typ: 'luft', leistung: 'sensor.wp' }, solar: { pumpe: 'sensor.pump', kollektor: 'sensor.top' }, layout: {
+    version: 2, components: { 'solar-collector': { x: -180, y: 40 } } } });
+  assert.equal(solar.card._layoutResult.status, 'applied');
+  assert.deepEqual(plain(solar.card._drawnModel.components['solar-collector'].origin), { x: -180, y: 40 });
+  const pumpIn = solar.card._drawnModel.components['solar-pump'].ports.in;
+  const pumpX = solar.card._drawnModel.components['solar-pump'].origin.x + pumpIn.x;
+  const pipe = solar.card._drawnModel.layoutRoutes['solar-return-tank'];
+  assert.equal(pipe.points.at(-1).x, pumpX);
+  assert.ok(solar.html.includes(pipe.path));
+  const lane = Math.max(...pipe.points.map(p => p.y));
+  const viewBox = solar.html.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
+  assert.ok(viewBox[1] + viewBox[3] > lane, 'lower solar return stays in the viewBox');
+  assert.doesNotMatch(solar.html, /undefined|NaN|Infinity/);
+  const lowerTank = render({ ...cfg, solar: { pumpe: 'sensor.pump', kollektor: 'sensor.top' },
+    layout: { version: 2, components: { tank: { x: 72, y: 114 }, 'solar-collector': { x: -180, y: 40 } } } });
+  assert.equal(lowerTank.card._layoutResult.status, 'applied');
+  assert.ok(lowerTank.card._drawnModel.layoutRoutes['solar-return-tank'].points.some(p => p.y > lane));
+  const right = render({ ...cfg, solar: { kollektor: 'sensor.top' }, ...at({ 'solar-collector': {x:350,y:40} }) });
+  assert.equal(right.card._layoutResult.status, 'applied');
+  assert.ok(right.html.includes(right.card._drawnModel.layoutRoutes['solar-supply'].path));
+});
+
+test('all additional heat types move with their pump and keep the external pipes routed', () => {
+  for (const typ of ['kamin', 'holzvergaser', 'pellet', 'gas', 'oel', 'fernwaerme', 'bhkw']) {
+    const cfg = config({ wp: { typ: 'luft', leistung: 'sensor.wp' },
+      kamin: { typ, temp: 'sensor.top', pumpe: 'sensor.pump' },
+      ...at({ 'additional-heat': { x: -200, y: 20 } }) });
+    const { card, html } = render(cfg);
+    assert.equal(card._layoutResult.status, 'applied', `${typ}: ${card._layoutResult.code}`);
+    assert.deepEqual(plain(card._drawnModel.components['additional-heat'].origin), { x: -200, y: 20 });
+    assert.deepEqual(plain(card._drawnModel.components['additional-pump'].origin), { x: -84, y: 380 });
+    for (const id of ['additional-supply', 'additional-return-tank']) assert.ok(card._drawnModel.layoutRoutes[id], `${typ} ${id}`);
+    assert.doesNotMatch(html, /undefined|NaN|Infinity/);
+  }
+  const district = render(config({ fm: undefined, wp: { typ: 'luft', leistung: 'sensor.wp' },
+    kamin: { typ: 'fernwaerme', temp: 'sensor.top', pumpe: 'sensor.pump', wmz: 'sensor.meter' },
+    ...at({ 'additional-heat': { x: -200, y: 20 } }) }));
+  assert.equal(district.card._layoutResult.status, 'applied', district.card._layoutResult.code);
+  assert.match(district.html, /FERNWÄRME/);
+  assert.ok(district.html.includes('<g transform="translate(-50 50)"><rect x="-146" y="362"'));
+});
+
+test('a moved tank keeps the legionella badge inside the fitted viewBox', () => {
+  const { card } = render(config({ fm: undefined, legionellen: { aktiv: 'binary_sensor.leg' },
+    ...at({ tank: { x: 72, y: -100 } }) }, 'schicht'));
+  card._hass.states['binary_sensor.leg'] = { state: 'on', attributes: {} };
+  const rerendered = card._renderWithLayout();
+  assert.equal(card._layoutResult.status, 'applied');
+  assert.match(rerendered, /Legionellenschutz läuft|Legionella protection running/i);
+  const viewBox = rerendered.match(/viewBox="([^"]+)"/)[1].split(' ').map(Number);
+  assert.ok(viewBox[1] <= -140 && viewBox[1] + viewBox[3] > -124);
+});
+
+test('a circulation pump follows the fresh water module created by circulation config', () => {
+  const { card, html } = render(config({ fm: undefined, zirkulationspumpe: 'switch.circ',
+    ...at({ fm: { x: 380, y: 74 } }) }, 'schicht'));
+  assert.equal(card._layoutResult.status, 'applied');
+  assert.ok(card._drawnModel.components.fm);
+  assert.deepEqual(plain(card._drawnModel.components['circulation-pump'].origin), { x: 425, y: 44 });
+  assert.doesNotMatch(html, /undefined|NaN|Infinity/);
+});
+
+function reloadLayout(cfg) {
+  const first = render(cfg);
+  assert.equal(first.card._layoutResult.status, 'applied', JSON.stringify(first.card._layoutResult));
+  const second = render(plain(cfg));
+  assert.equal(second.card._layoutResult.status, 'applied');
+  assert.equal(second.html, first.html);
+  assert.doesNotMatch(first.html, /NaN|Infinity|undefined/);
+  const model = first.card._drawnModel;
+  const point = ref => {
+    const [id, name] = ref.split('.');
+    if (!name) return model.junctions[id];
+    const part = model.components[id], port = part.ports[name];
+    return { x:part.origin.x + port.x, y:part.origin.y + port.y };
+  };
+  for (const [id, route] of Object.entries(model.layoutRoutes)) {
+    const edge = model.connections[id];
+    for (const [ref,p] of [[edge.from,route.points[0]], [edge.to,route.points.at(-1)]]) {
+      const expected = point(ref);
+      assert.deepEqual([p.x,p.y], [expected.x,expected.y], id);
+    }
+    assert.ok(first.html.includes(route.path), id);
+  }
+  return model;
+}
+
+test('heating branches cannot cross the tank when the manifold is on the other side', () => {
+  for (const [typ,id,y] of [['schicht','tank',14], ['getrennt','buffer-tank',203]]) {
+    const { card } = render({ speicher:{typ}, heizkreise:[{ pumpe:'sensor.pump', mischer:'sensor.mixer' }],
+      ...at({ [id]:{ x:472,y } }) });
+    assert.equal(card._layoutResult.code, 'pipe-obstacle');
+    assert.ok(card._layoutResult.detail.related.includes('hk-supply'));
+  }
+});
+
+test('one to six classic heating circuits and the separator move and reload', () => {
+  for (let count=1; count<=6; count++) for (const weiche of [true,false]) {
+    const heizkreise = Array.from({length:count}, (_,i) => ({ layout_id:'k'+i, pumpe:'binary_sensor.fm',
+      typ:i%2 ? 'fussboden' : 'heizkoerper', mischer:'sensor.top', wmz:'sensor.wp' }));
+    const cfg = config({ heizkreise, weiche, wp:count%2 ? { leistung:'sensor.wp' } : undefined }, 'schicht');
+    const {x,y} = render(cfg).card._baseModel.components.manifolds.origin;
+    const m = reloadLayout({ ...cfg, ...at({ manifolds:{ x,y:y+50 } }) });
+    assert.equal(m.components['heating-circuit-0'].layoutId, 'heating:k0');
+    assert.equal(m.connections['heating-supply-0'].layoutId, 'heating-supply:k0');
+    assert.equal(m.components['heating-pump-0'].origin.y, m.components['heating-pump-0'].baseOrigin.y+50);
+  }
+  const m = reloadLayout({ speicher:{typ:'schicht'}, heizkreise:[{pumpe:'sensor.wp'}], weiche:true,
+    ...at({separator:{x:310,y:410}}) });
+  assert.equal(m.components.separator.origin.x,310);
+});
+
+test('flexible distributor preserves blind ports and stable IDs across reordering', () => {
+  for (const count of [8,12]) for (const weiche of [true,false]) {
+    const slots = Array.from({length:count}, (_,i) => ({id:'slot'+i, richtung:i%2?'oben':'unten',
+      typ:i%2?'fussboden':'heizkoerper', status:i===2?'blind':'aktiv', ...(i===2?{}:{pumpe:'sensor.wp'})}));
+    const cfg = config({ weiche, wp:{leistung:'sensor.wp'}, verteiler:{anschluesse:slots} }, 'schicht');
+    const {x,y} = render(cfg).card._baseModel.components.manifolds.origin;
+    const moved = { ...cfg,...at({manifolds:{x,y:y+50}}) };
+    const m = reloadLayout(moved);
+    assert.ok(m.components['distributor-slot-2'].ports.supply.closed);
+    assert.ok(!m.components['distributor-pump-2']);
+    const reversed = reloadLayout({...moved, verteiler:{anschluesse:[...slots].reverse()}});
+    assert.equal(reversed.components['distributor-slot-0'].layoutId, 'distributor:slot'+(count-1));
+    assert.equal(reversed.connections['distributor-return-0'].layoutId, 'distributor-return:slot'+(count-1));
+    const dup = [...slots, slots[0]];
+    dup.splice(1,1);
+    assert.equal(render({...moved, verteiler:{anschluesse:dup}}).card._layoutResult.code,'duplicate-id');
+    assert.equal(render({...moved, ...at({'distributor:missing':{x,y}})}).card._layoutResult.code,'unknown-id');
+  }
+});
+
+test('mixed solar, boiler, brine pump, meter, separator and heating layouts reload on all tanks', () => {
+  const cfg = require('./helpers/legacy-render.cjs').scenarios().find(s => s.name === 'full-system-schicht').config;
+  for (const typ of ['schicht','trennblech','getrennt','kombi','hygiene']) {
+    const m = reloadLayout({ ...cfg, speicher:{typ}, ...at({ 'additional-heat':{x:-200,y:20},
+      'solar-collector':{x:-420,y:40}, manifolds:{x:130,y:540} }) });
+    assert.deepEqual(plain(m.connections['wp-lower-return'].via), ['return-tee']);
+    assert.equal(m.connections['hk-return'].to, 'return-tee');
+    const j = m.junctions['wp-meter-point'], ps = m.layoutRoutes['wp-upper-supply'].points;
+    assert.ok(ps.slice(1).some((b,i) => (j.x-ps[i].x)*(j.x-b.x)<=0 && (j.y-ps[i].y)*(j.y-b.y)<=0));
+  }
+});
+
+test('a saved circuit or slot anchors its group by ID across list edits', () => {
+  for (const flex of [false,true]) {
+    const entries = ['a','b'].map(id => ({ id, typ:'heizkoerper', pumpe:'sensor.wp', richtung:'unten', status:'aktiv' }));
+    const group = list => flex ? { verteiler:{anschluesse:list} } : { heizkreise:list };
+    const key = flex ? 'distributor:b' : 'heating:b';
+    const cfg = { speicher:{typ:'schicht'}, ...group(entries) };
+    const base = Object.values(render(cfg).card._baseModel.components).find(b => b.layoutId === key);
+    const pos = { x:base.origin.x, y:base.origin.y+80 };
+    const layout = at({ [key]:pos });
+    for (const list of [entries,[...entries].reverse()]) {
+      const m = reloadLayout({ ...cfg,...group(list),...layout });
+      const part = Object.values(m.components).find(b => b.layoutId === key);
+      assert.deepEqual(plain(part.origin),pos);
+    }
+    assert.equal(render({...cfg,...group(entries.slice(0,1)),...layout}).card._layoutResult.code,'unknown-id');
+    assert.equal(render({...cfg,...at({[key]:pos,manifolds:pos})}).card._layoutResult.code,'invalid-layout');
   }
 });

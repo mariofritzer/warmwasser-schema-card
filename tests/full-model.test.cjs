@@ -128,7 +128,7 @@ function renderedCard(name = 'full-system-getrennt', omitFm = false) {
 
 test('moving component origins moves their symbols and connected SVG routes', () => {
   const examples = {
-    'additional-heat': 'M70 340H-38V352',
+    'additional-heat': 'M70 340H6V352H6V352H-14V352H-14V352V352H-38',
     'solar-collector': 'M-168 48V387',
     'heat-source': 'H420Q420 564 435 564',
     'heating-circuit-0': 'M206 630V564',

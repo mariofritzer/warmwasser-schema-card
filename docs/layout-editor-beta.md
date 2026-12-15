@@ -46,15 +46,19 @@ layout:
   components:              # absolute Ursprünge; nur Abweichungen von der Standardposition
     fm: { x: 380, y: 74 }
     buffer-tank: { x: 222, y: 203 }
+    additional-heat: { x: -200, y: 20 }
+    solar-collector: { x: -420, y: 40 }
   ports:                   # optional; fehlende Einträge = auto
     fm.supply: { mode: manual, side: left }
 ```
 
 - **Komponenten:** optional `fm`, `hot-tank` und `buffer-tank` (getrennte Speicher) bzw. `tank`,
   bei einer Wärmepumpe zusätzlich `wp` und `valve` (Umschaltventil), bei einer Sole-
-  oder Wasser-Wärmepumpe auch `heat-source` (Wärmequelle: Erdsonde bzw. Brunnen). „Beide
+  oder Wasser-Wärmepumpe auch `heat-source` (Wärmequelle: Erdsonde bzw. Brunnen),
+  bei Zusatzwärme `additional-heat` und bei Solarthermie `solar-collector`. „Beide
   Speicher“ im Editor schreibt beide Speicher-Einträge. Fühlerplatten, Heizstäbe und
-  Füße wandern mit ihrem Speicher. Ohne eigene Position sucht das Ventil einen freien Platz zwischen
+  Füße wandern mit ihrem Speicher. Zusatzwärmepumpe und Messstelle folgen dem Gerät.
+  Ohne eigene Position sucht das Ventil einen freien Platz zwischen
   Wärmepumpe und Speicher. Die Wärmequelle folgt der Wärmepumpe in beide Richtungen, sodass
   die beiden Quellenleitungen gerade bleiben. Wird die Quelle einzeln verschoben, werden
   die Leitungen um die Wärmepumpe herum geführt. Die Quellenleitungen werden wie die
@@ -86,11 +90,21 @@ Frischwassermodul sowie Kombi- und Hygienespeicher. Bei den letzten beiden wande
 Trinkwasseranschlüsse und Innenbehälter bzw. Wellrohr mit dem Speicher.
 Nur ein tatsächlich gezeichnetes Frischwassermodul ist als `fm` verschiebbar.
 Wärmepumpe und Heizstäbe sind optional. Die Wärmepumpe darf Luft-, Sole- oder
-Wasser-Wärmepumpe sein, jeweils ohne Wärmemengenzähler und SG Ready. Bei Luft sind
-zusätzlich keine Quellentemperaturen (`quelle_ein`, `quelle_aus`) erlaubt; bei Sole
-und Wasser sind Quellentemperaturen und Quellenpumpe möglich. Nicht unterstützt sind Heizkreise, Zusatzwärme, Solar,
-Zirkulation, Trinkwasser- und Legionellenanzeige; dort bietet der Editor keine
-verschiebbaren Bauteile an. Das Umschaltventil im Vorlauf (`wp.ventil_position:
+Wasser-Wärmepumpe sein. Sole- und Wasserquellen folgen der Wärmepumpe oder lassen
+sich einzeln verschieben. Zusatzwärme (Kamin, Holzvergaser, Pellet, Gas, Öl,
+Fernwärme und BHKW) ist als Gruppe mit Pumpe und Messstelle beweglich. Der
+Frischwasserkreis und der Zusatzwärmekreis werden gemeinsam mit den WP-Rohren geprüft.
+Solarthermie kann verschoben werden; ihre Leitungen und Fließanzeigen folgen den
+aufgelösten Modellanschlüssen. Zirkulation, Trinkwasser- und Legionellenanzeigen
+bleiben an ihren Speicher- bzw. Modulanschlüssen. Der WP-Wärmemengenzähler
+folgt dem oberen Vorlauf. Klassische Heizkreise oder der flexible Verteiler bewegen
+sich mit Pumpen, Mischern und Blindplätzen als Gruppe (`manifolds`). Die Weiche
+(`separator`) folgt der Gruppe, bis du sie separat platzierst. Beim ersten gültigen
+Übernehmen erhalten Listeneinträge ohne `id` oder `layout_id` eine `layout_id`.
+Behalte diese beim Umsortieren bei. Doppelte IDs verhindern die Übernahme.
+Alternativ zu `manifolds` kann ein Eintrag wie `heating:k1` oder `distributor:k1`
+die Gruppe über den Ursprung des Kreises bzw. Platzes mit ID `k1` positionieren.
+Pro Gruppe ist genau ein solcher Bezugspunkt zulässig. Das Umschaltventil im Vorlauf (`wp.ventil_position:
 vorlauf`) wird mit beiden Rücklauf-Anbindungen geroutet. Bei `gemeinsam` liegt der
 Abzweig der Rückläufe vor dem WP-Rücklauf, an der nächsten freien Stelle. Bei automatischer Anordnung vergleicht der Editor in engen
 Zwischenräumen mehrere Rohrwege. Kürzere Leitungen, weniger Brücken und weniger
@@ -177,6 +191,8 @@ layout:
   components:              # absolute origins; only deviations from the default position
     fm: { x: 380, y: 74 }
     buffer-tank: { x: 222, y: 203 }
+    additional-heat: { x: -200, y: 20 }
+    solar-collector: { x: -420, y: 40 }
   ports:                   # optional; missing entries = auto
     fm.supply: { mode: manual, side: left }
 ```
@@ -212,12 +228,21 @@ layout:
 The editor supports stratified, baffle and separate tanks with or without a
 fresh water module, plus combi and hygienic tanks. On the latter two, domestic
 water ports and the inner tank or coil move with the tank. Only an external
-module appears as a movable `fm`. Heat pumps and heaters are optional. The heat pump may be an air, brine or water heat pump,
-each without heat meter and SG Ready. For air, source temperatures (`quelle_ein`,
-`quelle_aus`) are not allowed; for brine and water, source temperatures and the source
-pump are possible. Not
-supported are heating circuits, additional heat, solar, circulation, domestic water and
-legionella display; there the editor offers no movable components. The diverter
+module appears as a movable `fm`. Heat pumps and heaters are optional. The heat pump may be an air, brine or water heat pump.
+Brine and water sources follow the pump or can move separately. Additional heat
+(stove, wood boiler, pellets, gas, oil, district heat and CHP) moves as a group with
+its pump and meter. The fresh-water and additional-heat circuits are routed with the
+heat-pump pipes. Solar thermal can move; its pipes and flow indicators follow the
+resolved model ports. Circulation, domestic-water and legionella displays stay
+attached to their tank or module. The heat-pump meter follows the upper
+supply. Classic circuits or the flexible distributor move together with pumps,
+mixers and blind slots as `manifolds`. The hydraulic separator (`separator`)
+follows this group until positioned separately. The first valid edit assigns
+a `layout_id` to entries without an `id` or `layout_id`. Keep these IDs when
+reordering entries. Duplicate IDs prevent the layout from being applied.
+As an alternative to `manifolds`, use one anchor such as `heating:k1` or
+`distributor:k1` to position the group by the origin of the member with ID `k1`.
+The group moves together even when anchored by a member. The diverter
 valve in the supply (`wp.ventil_position: vorlauf`) is routed with both return
 connections. With `gemeinsam` the returns join at a tee in front of the heat pump
 return, at the nearest free place. In tight spaces the editor compares
