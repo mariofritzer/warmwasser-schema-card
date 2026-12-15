@@ -149,7 +149,10 @@ keine Verrohrungsplanung.
 ## Layout-Editor (Beta)
 
 Die kartenbezogene Option `layout_editor_beta: true` aktiviert den experimentellen
-visuellen Editor. Derzeit lassen sich Speicher, externes Frischwassermodul,
+visuellen Editor. Wähle mehrere Geräte per Strg-/Cmd-Klick oder Kontrollkästchen,
+verschiebe sie gemeinsam und fixiere ihre Positionen. Hilfslinien zeigen beim
+Einrasten die Ausrichtung, rote Umrisse markieren Konflikte. Mit Umschalt
+oder Feinschritt bewegst du Geräte in Einzelschritten. Es lassen sich Speicher, externes Frischwassermodul,
 Wärmepumpe und Ventil, Sole-/Wasserquelle, Zusatzwärme und Solarkollektor
 anordnen. Klassische Heizkreise oder den flexiblen Verteiler verschiebst du
 als Gruppe. Die hydraulische Weiche lässt sich separat platzieren. YAML, unterstützte Fälle und bekannte Grenzen stehen im
