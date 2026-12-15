@@ -628,3 +628,22 @@ test('mixed solar, boiler, brine pump, meter, separator and heating layouts relo
     assert.ok(ps.slice(1).some((b,i) => (j.x-ps[i].x)*(j.x-b.x)<=0 && (j.y-ps[i].y)*(j.y-b.y)<=0));
   }
 });
+
+test('a saved circuit or slot anchors its group by ID across list edits', () => {
+  for (const flex of [false,true]) {
+    const entries = ['a','b'].map(id => ({ id, typ:'heizkoerper', pumpe:'sensor.wp', richtung:'unten', status:'aktiv' }));
+    const group = list => flex ? { verteiler:{anschluesse:list} } : { heizkreise:list };
+    const key = flex ? 'distributor:b' : 'heating:b';
+    const cfg = { speicher:{typ:'schicht'}, ...group(entries) };
+    const base = Object.values(render(cfg).card._baseModel.components).find(b => b.layoutId === key);
+    const pos = { x:base.origin.x, y:base.origin.y+80 };
+    const layout = at({ [key]:pos });
+    for (const list of [entries,[...entries].reverse()]) {
+      const m = reloadLayout({ ...cfg,...group(list),...layout });
+      const part = Object.values(m.components).find(b => b.layoutId === key);
+      assert.deepEqual(plain(part.origin),pos);
+    }
+    assert.equal(render({...cfg,...group(entries.slice(0,1)),...layout}).card._layoutResult.code,'unknown-id');
+    assert.equal(render({...cfg,...at({[key]:pos,manifolds:pos})}).card._layoutResult.code,'invalid-layout');
+  }
+});

@@ -807,12 +807,23 @@ function parseLayout(c, model) {
   const movable = new Set(layoutKeys(c, model).flatMap((k) => layoutComponentIds(c, k)));
   const components = {}, ports = {};
   if (layout.components !== undefined && !layoutObject(layout.components)) return fail('invalid', 'invalid-layout');
-  for (const [id, value] of Object.entries(layout.components || {})) {
-    if (!model.components[id]) return fail('invalid', 'unknown-id');
+  // A stored member ID anchors the whole group to that member's position.
+  // Resolve it after list reordering, before translating the rail and its children.
+  let railAnchor = false;
+  for (const [key, value] of Object.entries(layout.components || {})) {
+    const member = Object.values(model.components).find(b => b.layoutId === key);
+    const id = member ? 'manifolds' : key;
+    if (!Object.hasOwn(model.components,id)) return fail('invalid', 'unknown-id');
     if (!movable.has(id)) return fail('unsupported', 'unsupported-configuration');
+    if (id === 'manifolds') {
+      if (railAnchor) return fail('invalid', 'invalid-layout');
+      railAnchor = true;
+    }
     if (!layoutObject(value) || !isNum(value.x) || !isNum(value.y)) return fail('invalid', 'invalid-position');
-    const base = model.components[id].baseOrigin, x = Math.round(Number(value.x)), y = Math.round(Number(value.y));
-    if (Math.abs(x) > LAYOUT_LIMIT || Math.abs(y) > LAYOUT_LIMIT) return fail('invalid', 'out-of-range');
+    const base = model.components[id].baseOrigin, anchor = member?.baseOrigin ?? base;
+    const x = Math.round(Number(value.x)) + base.x - anchor.x;
+    const y = Math.round(Number(value.y)) + base.y - anchor.y;
+    if ([x,y,value.x,value.y].some(n => Math.abs(n) > LAYOUT_LIMIT)) return fail('invalid', 'out-of-range');
     if (x !== base.x || y !== base.y) components[id] = { x, y };
   }
   if (layout.ports !== undefined && !layoutObject(layout.ports)) return fail('invalid', 'invalid-layout');
@@ -3949,7 +3960,11 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       if (!base) continue;
       // A group keeps the relative positions of its members.
       const nx = origin.x + x - first.x, ny = origin.y + y - first.y;
-      if (nx === base.x && ny === base.y) delete components[id]; else components[id] = { x: nx, y: ny };
+      const member = id === 'manifolds' && Object.values(this._preview._baseModel.components)
+        .find(b => b.layoutId && Object.hasOwn(components,b.layoutId));
+      if (member) components[member.layoutId] = { x:nx+member.baseOrigin.x-base.x, y:ny+member.baseOrigin.y-base.y };
+      else if (nx === base.x && ny === base.y) delete components[id];
+      else components[id] = { x: nx, y: ny };
     }
     const next = { version: 2, ...(Object.keys(components).length ? { components } : {}), ...(current.ports ? { ports: current.ports } : {}) };
     return Object.keys(next).length > 1 ? next : null;
