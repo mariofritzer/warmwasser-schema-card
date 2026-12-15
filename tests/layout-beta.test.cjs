@@ -647,3 +647,28 @@ test('a saved circuit or slot anchors its group by ID across list edits', () => 
     assert.equal(render({...cfg,...at({[key]:pos,manifolds:pos})}).card._layoutResult.code,'invalid-layout');
   }
 });
+
+
+test('locked IDs validate and survive a render at fractional positions', () => {
+  const base = render(config({ layout_editor_beta: true, wp: { typ: 'luft', leistung: 'sensor.wp' } })).card;
+  const origin = base._baseModel.components.valve.origin;
+  const locked = render(config({ layout_editor_beta: true, wp: { typ: 'luft', leistung: 'sensor.wp' }, layout: { version: 2,
+    components: { valve: { ...origin } }, locked: ['valve'] } })).card;
+  assert.ok(['none', 'applied'].includes(locked._layoutResult.status));
+  assert.deepEqual(plain(locked._drawnModel.components.valve.origin), plain(origin));
+  for (const bad of [{ valve: true }, ['tanks'], ['valve', 'valve'], ['missing']]) {
+    const card = render(config({ layout_editor_beta: true, wp: { typ: 'luft', leistung: 'sensor.wp' }, layout: { version: 2, locked: bad } })).card;
+    assert.equal(card._layoutResult.code, 'invalid-layout');
+  }
+});
+
+test('locking a following source keeps it in place when the pump moves', () => {
+  const cfg = { speicher: { typ: 'getrennt' }, fm: true, layout_editor_beta: true, wp: { typ: 'sole', leistung: 'sensor.wp' } };
+  const base = render(cfg).card;
+  const source = plain(base._baseModel.components['heat-source'].origin);
+  const pump = base._baseModel.components.wp.origin;
+  const card = render({ ...cfg, layout: { version: 2, locked: ['heat-source'], components: {
+    'heat-source': source, wp: { x: pump.x + 120, y: pump.y - 40 } } } }).card;
+  assert.equal(card._layoutResult.status, 'applied');
+  assert.deepEqual(plain(card._drawnModel.components['heat-source'].origin), source);
+});

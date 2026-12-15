@@ -769,11 +769,15 @@ function parseLayout(c, model) {
   if (!layoutObject(layout)) return fail('invalid', 'invalid-layout');
   if (layout.version === 1) return fail('invalid', 'legacy-version');
   if (layout.version !== 2) return fail('invalid', 'unsupported-version');
-  if (Object.keys(layout).some((k) => !['version', 'components', 'ports'].includes(k))) return fail('invalid', 'invalid-layout');
+  if (Object.keys(layout).some((k) => !['version', 'components', 'ports', 'locked'].includes(k))) return fail('invalid', 'invalid-layout');
   if (model.invalidListIds) return fail('invalid', 'duplicate-id');
   const movable = new Set(layoutKeys(c, model).flatMap((k) => layoutComponentIds(c, k)));
   const components = {}, ports = {};
+  if (layout.locked !== undefined && (!Array.isArray(layout.locked) || new Set(layout.locked).size !== layout.locked.length || layout.locked.some(id => typeof id !== 'string' || !movable.has(id)))) return fail('invalid', 'invalid-layout');
   if (layout.components !== undefined && !layoutObject(layout.components)) return fail('invalid', 'invalid-layout');
+  if ((layout.locked || []).some(id => !Object.hasOwn(layout.components || {}, id) &&
+      !(id === 'manifolds' && Object.values(model.components).some(b => b.layoutId && Object.hasOwn(layout.components || {}, b.layoutId)))))
+    return fail('invalid', 'invalid-layout');
   // Resolve a member anchor after reordering, before translating the rail.
   let railAnchor = false;
   for (const [key, value] of Object.entries(layout.components || {})) {
@@ -787,10 +791,15 @@ function parseLayout(c, model) {
     }
     if (!layoutObject(value) || !isNum(value.x) || !isNum(value.y)) return fail('invalid', 'invalid-position');
     const base = model.components[id].baseOrigin, anchor = member?.baseOrigin ?? base;
-    const x = Math.round(Number(value.x)) + base.x - anchor.x;
-    const y = Math.round(Number(value.y)) + base.y - anchor.y;
+    const x = Number(value.x) + base.x - anchor.x;
+    const y = Number(value.y) + base.y - anchor.y;
     if ([x,y,value.x,value.y].some(n => Math.abs(n) > LAYOUT_LIMIT)) return fail('invalid', 'out-of-range');
-    if (x !== base.x || y !== base.y) components[id] = { x, y };
+    const followsMovedParent = (id === 'heat-source' && layout.components?.wp) ||
+      (id === 'valve' && layout.components?.wp) ||
+      (id === 'separator' && (layout.components?.manifolds || Object.values(model.components)
+        .some(b => b.layoutId && Object.hasOwn(layout.components || {}, b.layoutId)))) ||
+      (id === 'solar-collector' && layout.components?.['additional-heat']);
+    if (x !== base.x || y !== base.y || layout.locked?.includes(id) || followsMovedParent) components[id] = { x, y };
   }
   if (layout.ports !== undefined && !layoutObject(layout.ports)) return fail('invalid', 'invalid-layout');
   for (const [ref, value] of Object.entries(layout.ports || {})) {
@@ -898,8 +907,9 @@ function compileLayoutBranches(model, routes) {
     while (b?.parent) b = parts[b.parent];
     return b?.id;
   };
+  const obstacleOwners = obstacles.map(rect => owner(rect.owner));
   const clear = ({id, points}) => {
-    const {from, to} = edges[id];
+    const {from, to} = edges[id], fromOwner = owner(from), toOwner = owner(to);
     for (const [ref,p,q] of [[from, points[0], points[1]], [to, points.at(-1), points.at(-2)]]) {
       const [key, name] = ref.split('.');
       const dir = parts[key]?.ports[name]?.direction;
@@ -907,9 +917,9 @@ function compileLayoutBranches(model, routes) {
     }
     for (let i=1; i<points.length; i++) {
       const p = points[i-1], q = points[i];
-      for (const rect of obstacles) {
-        const root = owner(rect.owner);
-        if ((i === 1 && root === owner(from)) || (i === points.length-1 && root === owner(to))) continue;
+      for (let n = 0; n < obstacles.length; n++) {
+        const rect = obstacles[n], root = obstacleOwners[n];
+        if ((i === 1 && root === fromOwner) || (i === points.length-1 && root === toOwner)) continue;
         if (Math.max(p.x,q.x) >= rect.x-5 && Math.min(p.x,q.x) <= rect.x+rect.width+5 &&
             Math.max(p.y,q.y) >= rect.y-5 && Math.min(p.y,q.y) <= rect.y+rect.height+5) return false;
       }
@@ -986,8 +996,8 @@ function primaryRouteIds(model) {
     ...(model.connections['source-in'] ? ['source-in', 'source-out'] : [])];
 }
 
-function layoutDiagramModel(c) {
-  const base = diagramModel(c), parsed = parseLayout(c, base);
+function layoutDiagramModel(c, base = diagramModel(c)) {
+  const parsed = parseLayout(c, base);
   if (parsed.status) return parsed;
   if (!Object.keys(parsed.components).length && !Object.keys(parsed.ports).length) return { status: 'none' };
   // Prefer facing ports. Try mirrored variants where positions overlap.
@@ -2537,8 +2547,10 @@ function renderDomesticWater({ TW, ZK, c, model, tk, tw, F, zirk_on, zapf, more,
   const TWc = c.trinkwasser;
   if (TW) {
     const domesticOffset = model.components['domestic-boundary'].origin.y - model.components['domestic-boundary'].baseOrigin.y;
-    o += TWc && TWc.zaehler ? `<g${more(TWc.zaehler)}>${zaehlerSym(model.components['domestic-meter'].origin.x + 6, model.components['domestic-meter'].origin.y + 6)}</g>` : `<path d="M${tk - 4}${-23 + domesticOffset}l4 4 4-4" class="wa"/>`;
-    o += `<path d="M${tw - 4}${-19 + domesticOffset}l4-4 4 4" class="wa"/>`;
+    o += TWc && TWc.zaehler
+      ? `<g${more(TWc.zaehler)}>${zaehlerSym(model.components['domestic-meter'].origin.x + 6, model.components['domestic-meter'].origin.y + 6)}</g>`
+      : `<path d="M${tk - 4}${-23 + domesticOffset >= 0 ? ' ' : ''}${-23 + domesticOffset}l4 4 4-4" class="wa"/>`;
+    o += `<path d="M${tw - 4}${-19 + domesticOffset >= 0 ? ' ' : ''}${-19 + domesticOffset}l4-4 4 4" class="wa"/>`;
     if (ZK) {
       const b = model.components['circulation-pump'], px = b.origin.x + 10, py = b.origin.y + 10;
       o += `<g data-act="zirk" class="wx"><title>${L.zirkTitle}</title><circle cx="${px}" cy="${py}" r="14" fill="transparent"/>${pumpe(px, py, 'l', zirk_on)}</g>`;
@@ -3083,7 +3095,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     c.energie = (config.energie || []).filter((e) => e && isEnt(e.entity));
     this._cfg = c;
     this._model = this._baseModel = diagramModel(c);
-    this._layout = config.layout_editor_beta === true && config.layout !== undefined ? layoutDiagramModel(c) : null;
+    this._layout = config.layout_editor_beta === true && config.layout !== undefined ? layoutDiagramModel(c, this._baseModel) : null;
     this._ents = [...new Set(collect(c, []))];
     this._key = null;
     if (this._hass) this._update();
@@ -3130,14 +3142,14 @@ class WarmwasserSchemaCard extends HTMLElement {
     root.addEventListener('click', (ev) => this._click(ev));
   }
 
-  _update() {
+  _update(preparedHtml = null) {
     if (!this._cfg || !this._hass) return;
     const key = sprache(this._cfg, this._hass) + '|' + this._ents.map((e) => this._hass.states[e]?.state).join('|');
     if (key === this._key) return;
     this._key = key;
     if (!this._box) this._init();
     const tpl = document.createElement('template');
-    tpl.innerHTML = this._renderWithLayout();
+    tpl.innerHTML = preparedHtml ?? this._renderWithLayout();
     if (this._box.firstChild && sameShape(this._box, tpl.content)) patch(this._box, tpl.content);
     else this._box.replaceChildren(tpl.content);
     this._fitDistributorText();
@@ -3462,6 +3474,7 @@ const aufraeumen = (o) => {
 
 class WarmwasserSchemaCardEditor extends HTMLElement {
   setConfig(config) {
+    this._cancelLayoutDrag?.();
     const c = { ...config };
     if (Array.isArray(c.fuehler)) c.fuehler = c.fuehler.map((f) => (Array.isArray(f) ? aufraeumen({ name: f[0], entity: f[1], hoehe: f[2] }) : { ...f }));
     if (c.weiche === true) c.weiche = { anzeigen: true };
@@ -3483,7 +3496,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     this._hass = hass;
     if (this._forms) this._forms.forEach((f) => { f.hass = hass; });
     if (first && this._config) this._build();
-    else if (this._preview) { this._preview.hass = hass; this._layoutHighlight(); }
+    else if (this._preview) { this._preview.hass = hass; this._layoutHighlight(); if (this._layoutVisual) this._layoutGuides(...this._layoutVisual); }
   }
 
   _L() { return LBL[sprache(this._config, this._hass)]; }
@@ -3542,57 +3555,207 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   _layoutProbe(config) {
     if (!this._hass) return { status: 'unsupported', code: 'no-hass' };
     const card = new WarmwasserSchemaCard();
-    try { card.setConfig(config); card._hass = this._hass; card._renderWithLayout(); }
-    catch (_) { return { status: 'invalid', code: 'invalid-configuration' }; }
-    return { ...(card._layoutResult || { status: 'none' }), keys: layoutKeys(card._cfg, card._baseModel), card };
+    try {
+      card.setConfig(config); card._hass = this._hass;
+      const state = card._layout;
+      if (state && !['applied', 'none'].includes(state.status))
+        return { status:state.status, code:state.code, detail:state.detail, card };
+      const html = card._renderWithLayout();
+      return { ...(card._layoutResult || { status:'none' }),
+        keys:layoutKeys(card._cfg, card._baseModel), card, html };
+    } catch (_) { return { status: 'invalid', code: 'invalid-configuration' }; }
   }
   // The editor moves by offsets. V2 stores absolute origins.
   _layoutBase(id) { return this._preview?._baseModel?.components[id]?.baseOrigin || null; }
   _layoutOrigin(id) {
     const base = this._layoutBase(id), layout = this._config.layout, v = layout?.version === 2 && layoutObject(layout.components) ? layout.components[id] : null;
     if (!base) return null;
-    if (layoutObject(v) && isNum(v.x) && isNum(v.y)) return { x: Math.round(Number(v.x)), y: Math.round(Number(v.y)) };
+    if (layoutObject(v) && isNum(v.x) && isNum(v.y)) return { x: Number(v.x), y: Number(v.y) };
     // Start unpinned components at their drawn position.
     const drawn = this._preview?._drawnModel?.components[id]?.origin;
     return drawn ? { x: drawn.x, y: drawn.y } : { ...base };
   }
-  _layoutWith(key, x, y) {
-    const layout = this._config.layout, current = layout?.version === 2 && layoutObject(layout) ? layout : {};
-    const components = { ...(layoutObject(current.components) ? current.components : {}) };
-    const ids = layoutComponentIds(this._preview?._cfg, key), first = this._layoutCurrent(key);
+  _layoutIds() {
+    return [...new Set([...(this._selection || []), ...(this._selected ? [this._selected] : [])].flatMap(key => layoutComponentIds(this._preview?._cfg, key)))];
+  }
+  _layoutLocked(ids = this._layoutIds()) { return ids.some(id => (Array.isArray(this._config.layout?.locked) && this._config.layout.locked.includes(id))); }
+  _layoutWithDelta(ids, origins, dx, dy) {
+    const current = this._config.layout?.version === 2 ? this._config.layout : {};
+    const components = { ...(current.components || {}) };
     for (const id of ids) {
-      const base = this._layoutBase(id), origin = this._layoutOrigin(id);
-      if (!base) continue;
-      const nx = origin.x + x - first.x, ny = origin.y + y - first.y;
-      const member = id === 'manifolds' && Object.values(this._preview._baseModel.components)
-        .find(b => b.layoutId && Object.hasOwn(components,b.layoutId));
-      if (member) components[member.layoutId] = { x:nx+member.baseOrigin.x-base.x, y:ny+member.baseOrigin.y-base.y };
-      else if (nx === base.x && ny === base.y) delete components[id];
+      const base = this._layoutBase(id), origin = origins[id];
+      if (!base || !origin) continue;
+      const nx = origin.x + dx, ny = origin.y + dy;
+      const member = id === 'manifolds' && Object.values(this._preview._baseModel.components).find(b => b.layoutId && Object.hasOwn(components, b.layoutId));
+      if (member) components[member.layoutId] = { x: nx + member.baseOrigin.x - base.x, y: ny + member.baseOrigin.y - base.y };
+      else if (nx === base.x && ny === base.y && !(Array.isArray(current.locked) && current.locked.includes(id)) &&
+        !(['heat-source', 'valve'].includes(id) && ids.includes('wp')) &&
+        !(id === 'separator' && ids.includes('manifolds')) &&
+        !(id === 'solar-collector' && ids.includes('additional-heat'))) delete components[id];
       else components[id] = { x: nx, y: ny };
     }
-    const next = { version: 2, ...(Object.keys(components).length ? { components } : {}), ...(current.ports ? { ports: current.ports } : {}) };
+    const next = { ...current, version: 2 };
+    if (Object.keys(components).length) next.components = components; else delete next.components;
     return Object.keys(next).length > 1 ? next : null;
+  }
+  _layoutWith(key, x, y) {
+    const ids = layoutComponentIds(this._preview?._cfg, key), first = this._layoutCurrent(key);
+    return this._layoutWithDelta(ids, Object.fromEntries(ids.map(id => [id, this._layoutOrigin(id)])), x - first.x, y - first.y);
+  }
+  _layoutToggleLock() {
+    const ids = this._layoutIds(); if (!ids.length) return;
+    const current = this._config.layout?.version === 2 ? this._config.layout : {};
+    const locked = new Set(Array.isArray(current.locked) ? current.locked : []), remove = ids.every(id => locked.has(id));
+    const components = { ...(current.components || {}) };
+    for (const id of ids) {
+      if (remove) locked.delete(id);
+      else {
+        locked.add(id);
+        const origin = this._layoutOrigin(id), base = this._layoutBase(id);
+        const member = id === 'manifolds' && Object.values(this._preview._baseModel.components)
+          .find(b => b.layoutId && Object.hasOwn(components, b.layoutId));
+        if (origin && member) components[member.layoutId] = {
+          x:origin.x + member.baseOrigin.x - base.x, y:origin.y + member.baseOrigin.y - base.y
+        };
+        else if (origin) components[id] = { ...origin };
+      }
+    }
+    const next = { ...current, version: 2 };
+    if (locked.size) next.locked = [...locked].sort(); else delete next.locked;
+    if (Object.keys(components).length) next.components = components; else delete next.components;
+    this._layoutSet(Object.keys(next).length > 1 ? next : null);
+  }
+  _layoutSnap(ids, origins, dx, dy, matrix) {
+    const model = this._preview?._drawnModel;
+    if (!model) return { dx, dy, guides: [] };
+    const moving = new Set(ids), positions = this._config.layout?.components || {};
+    for (const [parent, child] of [['wp','heat-source'], ['wp','valve'], ['manifolds','separator'], ['additional-heat','solar-collector']]) {
+      if (moving.has(parent) && !Object.hasOwn(positions, child)) moving.add(child);
+    }
+    const keys = layoutKeys(this._preview._cfg, this._preview._baseModel);
+    const targets = Object.entries(model.components)
+      .filter(([id, b]) => !moving.has(id) && !b.parent && !b.boundary && keys.includes(id))
+      .sort(([a], [b]) => a.localeCompare(b));
+    const candidates = { x: [], y: [] }, scale = { x: Math.hypot(matrix.a, matrix.b), y: Math.hypot(matrix.c, matrix.d) };
+    const connections = new Set();
+    for (const { from, to } of Object.values(model.connections)) {
+      connections.add(JSON.stringify([from, to])); connections.add(JSON.stringify([to, from]));
+    }
+    for (const id of ids) {
+      const b = model.components[id], origin = origins[id]; if (!b || !origin) continue;
+      for (const [otherId, other] of targets) for (const axis of ['x','y']) {
+        const size = axis === 'x' ? 'width' : 'height', delta = axis === 'x' ? dx : dy;
+        const from = [origin[axis] + b.bounds[axis], origin[axis] + b.bounds[axis] + b.bounds[size]/2, origin[axis] + b.bounds[axis] + b.bounds[size]];
+        const to = [other.origin[axis] + other.bounds[axis], other.origin[axis] + other.bounds[axis] + other.bounds[size]/2, other.origin[axis] + other.bounds[axis] + other.bounds[size]];
+        for (const [sourceFeature, a] of from.entries()) for (const [targetFeature, z] of to.entries()) {
+          const d = z - a - delta;
+          if (Math.abs(d) * scale[axis] <= 11)
+            candidates[axis].push({ d, at:z, id:otherId, from:id, sourceFeature, targetFeature });
+        }
+        for (const p of Object.values(b.ports || {})) for (const q of Object.values(other.ports || {})) {
+          const connected = connections.has(JSON.stringify([`${id}.${p.id}`, `${otherId}.${q.id}`]));
+          const portAxis = ['left', 'right'].includes(p.direction) ? 'y' : 'x';
+          const targetAxis = ['left', 'right'].includes(q.direction) ? 'y' : 'x';
+          if (!connected || portAxis !== axis || targetAxis !== axis || p.medium !== q.medium ||
+              !Number.isFinite(p[axis]) || !Number.isFinite(q[axis])) continue;
+          const z = other.origin[axis]+q[axis], d = z-origin[axis]-p[axis]-delta;
+          if (Math.abs(d)*scale[axis] <= 11) candidates[axis].push({ d, at:z, id:otherId, from:id, port:true, sourceFeature:p.id, targetFeature:q.id });
+        }
+      }
+    }
+    const guides = [];
+    for (const axis of ['x','y']) {
+      candidates[axis].sort((a,b) => Math.abs(a.d)-Math.abs(b.d) || Number(!!b.port)-Number(!!a.port) || a.id.localeCompare(b.id) || a.at-b.at);
+      const active = this._snapActive?.[axis];
+      const best = candidates[axis].find(c => active && c.id === active.id && c.from === active.from &&
+        c.sourceFeature === active.sourceFeature && c.targetFeature === active.targetFeature &&
+        !!c.port === !!active.port) || candidates[axis].find(c => Math.abs(c.d) * scale[axis] <= 7);
+      if (best) { if (axis === 'x') dx += best.d; else dy += best.d; guides.push({ axis, at:best.at, from:best.from, to:best.id }); }
+      this._snapActive ||= {}; this._snapActive[axis] = best || null;
+    }
+    if (!guides.some(guide => guide.axis === 'x')) dx = Math.round(dx / 5) * 5;
+    if (!guides.some(guide => guide.axis === 'y')) dy = Math.round(dy / 5) * 5;
+    for (const guide of guides) {
+      const a = model.components[guide.from], b = model.components[guide.to], o = origins[guide.from];
+      const axis = guide.axis === 'x' ? 'y' : 'x', size = axis === 'x' ? 'width' : 'height';
+      const lo = o[axis] + a.bounds[axis] + (axis === 'x' ? dx : dy), hi = lo + a.bounds[size];
+      const otherLo = b.origin[axis] + b.bounds[axis], otherHi = otherLo + b.bounds[size];
+      const gap = Math.max(otherLo - hi, lo - otherHi, 0);
+      if (gap) guide.gap = { value:gap, at:(Math.min(hi, otherHi) + Math.max(lo, otherLo)) / 2 };
+    }
+    return { dx, dy, guides };
+  }
+  _layoutGuides(guides, invalid = null) {
+    this._layoutVisual = guides.length || invalid?.length ? [guides, invalid] : null;
+    const svg = this._preview?.shadowRoot?.querySelector('svg'); if (!svg) return;
+    svg.querySelector('[data-layout-guides]')?.remove(); svg.querySelector('[data-layout-invalid]')?.remove();
+    if (!guides.length && !invalid?.length) return;
+    const ns = 'http://www.w3.org/2000/svg', vb = svg.viewBox.baseVal, g = document.createElementNS(ns, 'g');
+    g.setAttribute(invalid ? 'data-layout-invalid' : 'data-layout-guides', ''); g.setAttribute('pointer-events','none');
+    for (const guide of guides) {
+      const line = document.createElementNS(ns, 'line');
+      const attrs = guide.axis === 'x' ? { x1:guide.at,x2:guide.at,y1:vb.y,y2:vb.y+vb.height }
+        : { y1:guide.at,y2:guide.at,x1:vb.x,x2:vb.x+vb.width };
+      for (const [k,v] of Object.entries({ ...attrs, stroke:'#0288d1', 'stroke-width':1, 'stroke-dasharray':'4 3' })) line.setAttribute(k,v);
+      g.appendChild(line);
+      if (guide.gap) {
+        const label = document.createElementNS(ns, 'text');
+        label.setAttribute('x', guide.axis === 'x' ? guide.at + 4 : guide.gap.at);
+        label.setAttribute('y', guide.axis === 'x' ? guide.gap.at : guide.at - 4);
+        label.setAttribute('fill', '#003b57'); label.setAttribute('font-size', '10');
+        label.setAttribute('paint-order', 'stroke'); label.setAttribute('stroke', 'white'); label.setAttribute('stroke-width', '3');
+        if (guide.axis === 'y') label.setAttribute('text-anchor', 'middle');
+        label.textContent = `${this._layoutDe() ? 'Abstand' : 'Gap'}: ${Math.round(guide.gap.value * 10) / 10} SVG`;
+        g.appendChild(label);
+      }
+    }
+    if (invalid) for (const b of invalid) {
+      if (!b) continue;
+      const rect = document.createElementNS(ns,'rect');
+      for (const [k,v] of Object.entries({ x:b.x, y:b.y, width:b.width, height:b.height,
+        fill:'rgba(220,0,0,.1)', stroke:'#c00', 'stroke-width':3, 'stroke-dasharray':'5 3' })) rect.setAttribute(k,v);
+      g.appendChild(rect);
+    }
+    svg.appendChild(g);
   }
   _layoutConfig(layout) {
     const config = { ...this._config };
     if (layout) config.layout = layout; else delete config.layout;
     return config;
   }
-  _layoutPreview(config = this._config) {
+  _layoutPreview(config = this._config, prepared = null, dragging = false) {
     if (!this._preview || !this._hass) return;
-    this._preview.setConfig(config);
-    this._preview.hass = this._hass;
+    const key = JSON.stringify(config);
+    if (prepared) {
+      for (const field of ['_cfg', '_model', '_baseModel', '_layout', '_ents', '_drawnModel', '_layoutResult']) this._preview[field] = prepared.card[field];
+      this._preview._key = null;
+    } else if (key !== this._layoutPreviewKey) this._preview.setConfig(config);
+    this._layoutPreviewKey = key;
+    const svg = this._preview.shadowRoot?.querySelector('svg');
+    svg?.querySelector('[data-layout-highlight]')?.remove();
+    svg?.querySelector('[data-layout-guides]')?.remove();
+    svg?.querySelector('[data-layout-invalid]')?.remove();
+    if (prepared) { this._preview._hass = this._hass; this._preview._update(prepared.html); }
+    else this._preview.hass = this._hass;
     const root = this._preview.shadowRoot;
     if (root && !root.querySelector('style[data-layout-preview]')) {
       const style = document.createElement('style');
-      style.dataset.layoutPreview = ''; style.textContent = 'svg{max-height:none}';
+      style.dataset.layoutPreview = ''; style.textContent = 'svg{max-height:none;touch-action:none}';
       root.appendChild(style);
     }
     this._layoutApplyZoom();
-    this._layoutControls();
+    if (dragging) {
+      const id = layoutComponentIds(this._preview._cfg, this._selected)[0];
+      const origin = this._preview._drawnModel?.components[id]?.origin;
+      if (origin) {
+        const names = LAYOUT_LABELS[this._layoutDe() ? 'de' : 'en'];
+        this._layoutMessage(`${names[this._selected] || this._selected}: x ${origin.x}, y ${origin.y}`);
+      }
+      this._layoutHighlight();
+    } else this._layoutControls();
   }
   _layoutSet(layout, record = true) {
-    const result = this._layoutProbe(this._layoutConfig(layout));
+    const candidate = this._layoutConfig(layout), result = this._layoutProbe(candidate);
     if (layout && result.status !== 'applied' && result.status !== 'none') {
       this._layoutPreview();
       this._layoutMessage(this._layoutReason(result.code, result.detail));
@@ -3607,7 +3770,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       if (distributor?.anschluesse) this._config.verteiler = { ...distributor, anschluesse: assign(distributor.anschluesse) };
       else if (this._config.heizkreise) this._config.heizkreise = assign(this._config.heizkreise);
     }
-    this._layoutPreview();
+    this._layoutPreview(this._config, JSON.stringify(candidate) === JSON.stringify(this._config) ? result : null);
     this._fire();
     return true;
   }
@@ -3656,7 +3819,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const ports = { ...(layoutObject(current.ports) ? current.ports : {}) };
     for (const ref of refs) { if (side === 'auto') delete ports[ref]; else ports[ref] = { mode: 'manual', side }; }
     const next = { version: 2, ...(layoutObject(current.components) && Object.keys(current.components).length ? { components: current.components } : {}),
-      ...(Object.keys(ports).length ? { ports } : {}) };
+      ...(Object.keys(ports).length ? { ports } : {}), ...(current.locked?.length ? { locked: current.locked } : {}) };
     return Object.keys(next).length > 1 ? next : null;
   }
   _layoutPortControls() {
@@ -3686,6 +3849,29 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const probe = this._preview?._cfg ? { keys: layoutKeys(this._preview._cfg, this._preview._baseModel), result: this._preview._layoutResult } : { keys: [], result: null };
     const keys = probe.keys;
     if (this._selected && !keys.includes(this._selected)) this._selected = null;
+    this._selection = new Set([...(this._selection || [])].filter(key => keys.includes(key)));
+    if (this._selected) this._selection.add(this._selected);
+    if (this._selectionHost) {
+      const entries = keys.filter(k => k !== 'tanks'), signature = entries.join('|') + (de ? '|de' : '|en');
+      if (this._selectionHost.dataset.signature !== signature) {
+        this._selectionHost.dataset.signature = signature;
+        this._selectionHost.replaceChildren(...entries.map(key => {
+          const label = document.createElement('label'), input = document.createElement('input'); input.type = 'checkbox'; input.dataset.layoutSelect = key;
+          input.addEventListener('change', () => { if (input.checked) this._selection.add(key); else this._selection.delete(key); this._selected = [...this._selection].at(-1) || null; this._layoutControls(); });
+          label.append(input, document.createTextNode(' ' + names[key])); return label;
+        }));
+      }
+      for (const input of this._selectionHost.querySelectorAll('input')) {
+        const id = input.dataset.layoutSelect; input.checked = this._selection.has(id);
+        const locked = this._layoutLocked([id]); input.parentNode.lastChild.textContent = ' ' + names[id] + (locked ? (de ? ' 🔒 fixiert' : ' 🔒 locked') : '');
+      }
+    }
+    if (this._lockButton) {
+      const ids = this._layoutIds(), all = ids.length && ids.every(id => this._layoutLocked([id]));
+      this._lockButton.disabled = !ids.length;
+      this._lockButton.textContent = all ? (de ? '🔓 Entsperren' : '🔓 Unlock') : (de ? '🔒 Fixieren' : '🔒 Lock');
+      this._lockButton.setAttribute('aria-pressed', String(!!all));
+    }
     const select = this._componentSelect;
     select.replaceChildren(...['', ...keys].map((key) => {
       const option = document.createElement('option');
@@ -3711,7 +3897,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     if (!svg || !model || !this._selected) return;
     const ns = 'http://www.w3.org/2000/svg', g = document.createElementNS(ns, 'g');
     g.setAttribute('data-layout-highlight', ''); g.setAttribute('pointer-events', 'none');
-    for (const id of layoutComponentIds(this._preview._cfg, this._selected)) {
+    for (const id of this._layoutIds()) {
       const b = model.components[id], r = document.createElementNS(ns, 'rect');
       for (const [k, v] of Object.entries({ x: b.origin.x - 4, y: b.origin.y - 4, width: b.bounds.width + 8, height: b.bounds.height + 8, rx: 10, fill: 'none', stroke: 'var(--primary-color,#03a9f4)', 'stroke-width': 2, 'stroke-dasharray': '6 4' })) r.setAttribute(k, v);
       g.appendChild(r);
@@ -3736,11 +3922,15 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const box = document.createElement('details');
     box.className = 'layout-editor'; box.open = true;
     box.innerHTML = `<summary>${de ? 'Anlagenbild anordnen (Beta)' : 'Arrange diagram (beta)'}</summary>` +
-      `<p>${de ? 'Bauteile mit der Maus ziehen oder auswählen und mit den Pfeilen verschieben (5er-Raster). Leitungen werden automatisch geführt.' : 'Drag components with the mouse, or select them and use the arrows (5-unit grid). Pipes are routed automatically.'}</p>` +
+      `<p>${de
+        ? 'Bauteile ziehen oder mit Pfeilen verschieben. Strg/Cmd-Klick oder Kontrollkästchen wählen mehrere. Fixieren sperrt die Auswahl. Umschalt oder Feinschritt bewegt in einzelnen SVG-Einheiten. Leitungen werden automatisch geführt.'
+        : 'Drag components or move them with the arrows. Ctrl/Cmd-click or checkboxes select several. Lock protects the selection. Shift or Fine movement uses single SVG units. Pipes are routed automatically.'}</p>` +
       `<div class="layout-zoom"><button type="button" data-cmd="zoom-out" aria-label="${de ? 'Verkleinern' : 'Zoom out'}">−</button>` +
       `<button type="button" data-cmd="zoom-reset" class="zoom-level" aria-label="${de ? 'Zoom zurücksetzen' : 'Reset zoom'}"></button>` +
       `<button type="button" data-cmd="zoom-in" aria-label="${de ? 'Vergrößern' : 'Zoom in'}">+</button></div>` +
-      `<div class="preview"></div><label>${de ? 'Komponente' : 'Component'} <select class="component-select"></select></label><div class="layout-ports"></div><div class="layout-status" role="status" aria-live="polite"></div>` +
+      `<div class="preview"></div><label>${de ? 'Komponente' : 'Component'} <select class="component-select"></select></label>` +
+      `<div class="layout-selection"></div><label><input type="checkbox" data-layout-fine> ${de ? 'Feinschritt (1 Einheit)' : 'Fine movement (1 unit)'}</label>` +
+      `<button type="button" data-cmd="lock"></button><div class="layout-ports"></div><div class="layout-status" role="status" aria-live="polite"></div>` +
       `<div class="layout-buttons"><button type="button" data-cmd="left" aria-label="${de ? 'Nach links' : 'Move left'}">←</button><button type="button" data-cmd="right" aria-label="${de ? 'Nach rechts' : 'Move right'}">→</button>` +
       `<button type="button" data-cmd="up" aria-label="${de ? 'Nach oben' : 'Move up'}">↑</button><button type="button" data-cmd="down" aria-label="${de ? 'Nach unten' : 'Move down'}">↓</button>` +
       `<button type="button" data-cmd="undo">${de ? 'Rückgängig' : 'Undo'}</button><button type="button" data-cmd="redo">${de ? 'Wiederholen' : 'Redo'}</button><button type="button" data-cmd="reset">${de ? 'Zurücksetzen' : 'Reset'}</button></div>`;
@@ -3751,7 +3941,12 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     this._layoutStatus = box.querySelector('.layout-status');
     this._componentSelect = box.querySelector('.component-select');
     this._portControls = box.querySelector('.layout-ports');
-    this._componentSelect.addEventListener('change', () => { this._selected = this._componentSelect.value || null; this._layoutControls(); });
+    this._selectionHost = box.querySelector('.layout-selection'); this._lockButton = box.querySelector('[data-cmd=lock]'); this._fine = box.querySelector('[data-layout-fine]');
+    this._componentSelect.addEventListener('change', () => {
+      const key = this._componentSelect.value || null;
+      this._selection = new Set(key ? layoutComponentIds(this._preview?._cfg, key) : []);
+      this._selected = key === 'tanks' ? 'hot-tank' : key; this._layoutControls();
+    });
     this._moveButtons = ['left', 'right', 'up', 'down'].map((cmd) => box.querySelector(`[data-cmd="${cmd}"]`));
     this._undoButton = box.querySelector('[data-cmd="undo"]');
     this._redoButton = box.querySelector('[data-cmd="redo"]');
@@ -3784,9 +3979,12 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       }
       const step = { left: [-5, 0], right: [5, 0], up: [0, -5], down: [0, 5] }[cmd];
       if (step && this._selected) {
-        const p = this._layoutCurrent(this._selected);
-        this._layoutSet(this._layoutWith(this._selected, p.x + step[0], p.y + step[1]));
-      } else if (cmd === 'reset' && this._config.layout) this._layoutSet(null);
+        const ids = this._layoutIds();
+        if (this._layoutLocked(ids)) { const names = LAYOUT_LABELS[de ? 'de' : 'en']; this._layoutMessage((de ? 'Fixiert: ' : 'Locked: ') + ids.filter(id => this._layoutLocked([id])).map(id => names[id] || id).join(', ')); return; }
+        const scale = this._fine.checked || ev.shiftKey ? 0.2 : 1, origins = Object.fromEntries(ids.map(id => [id, this._layoutOrigin(id)]));
+        this._layoutSet(this._layoutWithDelta(ids, origins, step[0] * scale, step[1] * scale));
+      } else if (cmd === 'lock') this._layoutToggleLock();
+      else if (cmd === 'reset' && this._config.layout) this._layoutSet(null);
       else if (cmd === 'undo' && this._undo.length) {
         const current = this._config.layout || null;
         if (this._layoutSet(this._undo.at(-1), false)) { this._undo.pop(); this._redo.push(current); this._layoutControls(); }
@@ -3802,9 +4000,25 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       const hit = this._layoutHit(ev);
       ev.preventDefault(); ev.stopPropagation();
       if (!hit) return;
+      if (ev.ctrlKey || ev.metaKey) {
+        this._selection ||= new Set();
+        if (this._selection.has(hit.key)) this._selection.delete(hit.key); else this._selection.add(hit.key);
+        this._selected = [...this._selection].at(-1) || null; this._layoutControls(); return;
+      }
+      const wasSelected = this._selection?.has(hit.key), multiple = this._selection?.size > 1;
+      if (!wasSelected) this._selection = new Set([hit.key]);
       this._selected = hit.key;
+      const ids = this._layoutIds();
+      if (this._layoutLocked(ids)) {
+        this._layoutControls(); const names = LAYOUT_LABELS[de ? 'de' : 'en'];
+        this._layoutMessage((de ? 'Fixiert: ' : 'Locked: ') + ids.filter(id => this._layoutLocked([id]))
+          .map(id => names[id] || id).join(', '));
+        return;
+      }
+      const origins = Object.fromEntries(ids.map(id => [id, this._layoutOrigin(id)]));
       const { key, matrix } = hit, origin = this._layoutCurrent(key), startX = ev.clientX, startY = ev.clientY, pointer = ev.pointerId;
-      let last = { ...origin }, frame = null, pending = null;
+      let last = { ...origin }, frame = null, pending = null, moved = false, attempted = null;
+      this._snapActive = {};
       try { this._preview.setPointerCapture(pointer); } catch (_) { /* best effort */ }
       dragging = true; this._preview.style.cursor = 'grabbing';
       // Each step redraws the preview; paused flow animations avoid restarts.
@@ -3814,25 +4028,63 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       this._layoutControls();
       const paint = () => {
         frame = null; if (!pending) return;
-        const x = Math.round((origin.x + (pending.x - startX) / matrix.a) / 5) * 5, y = Math.round((origin.y + (pending.y - startY) / matrix.d) / 5) * 5;
+        const fine = pending.fine || this._fine.checked;
+        const rawX = (pending.x - startX) / matrix.a, rawY = (pending.y - startY) / matrix.d;
+        const grid = fine ? 1 : 5;
+        const snap = fine ? { dx:rawX, dy:rawY, guides:[] } : this._layoutSnap(ids, origins, rawX, rawY, matrix);
+        let x = origin.x + (snap.guides.some(g => g.axis === 'x') ? snap.dx : Math.round(rawX / grid) * grid);
+        let y = origin.y + (snap.guides.some(g => g.axis === 'y') ? snap.dy : Math.round(rawY / grid) * grid);
         pending = null;
-        if (x === last.x && y === last.y) return;
-        this._layoutPreview(this._layoutConfig(this._layoutWith(key, x, y)));
-        const result = this._preview._layoutResult;
-        if (!result || result.status === 'applied' || result.status === 'none') last = { x, y };
-        else { this._layoutPreview(this._layoutConfig(this._layoutWith(key, last.x, last.y))); this._layoutMessage(this._layoutReason(result.code, result.detail)); }
+        const attempt = `${x},${y},${fine}`;
+        if (attempt === attempted) return;
+        attempted = attempt;
+        if (x === last.x && y === last.y) {
+          this._layoutGuides(snap.guides); this._layoutControls(); return;
+        }
+        const layout = this._layoutWithDelta(ids, origins, x - origin.x, y - origin.y);
+        const result = this._layoutProbe(this._layoutConfig(layout));
+        if (!result || result.status === 'applied' || result.status === 'none') {
+          this._layoutPreview(this._layoutConfig(layout), result, true);
+          last = { x, y }; this._layoutGuides(snap.guides);
+        } else {
+          const detail = result.detail;
+          const boxes = ids.map(id => {
+            const b = this._preview._drawnModel?.components[id], o = origins[id];
+            return b && o ? { x:o.x+x-origin.x+b.bounds.x, y:o.y+y-origin.y+b.bounds.y,
+              width:b.bounds.width, height:b.bounds.height } : null;
+          });
+          if (detail?.a) for (const part of [detail.a, detail.b]) {
+            if (ids.includes(part.group)) continue;
+            const b = this._preview._drawnModel?.components[part.id];
+            if (b) boxes.push({ x:b.origin.x+b.bounds.x, y:b.origin.y+b.bounds.y,
+              width:b.bounds.width, height:b.bounds.height });
+          }
+          this._layoutGuides([], boxes); this._layoutMessage(this._layoutReason(result.code, detail));
+        }
       };
-      const move = (e) => { if (e.pointerId !== pointer) return; pending = { x: e.clientX, y: e.clientY }; if (frame === null) frame = requestAnimationFrame(paint); };
+      const move = (e) => {
+        if (e.pointerId !== pointer) return;
+        if (Math.hypot(e.clientX-startX, e.clientY-startY) > 3) moved = true;
+        pending = { x: e.clientX, y: e.clientY, fine: e.shiftKey };
+        if (frame === null) frame = requestAnimationFrame(paint);
+      };
       const finish = (e, commit) => {
         if (e.pointerId !== pointer) return;
         if (frame !== null) cancelAnimationFrame(frame);
+        if (commit && Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (moved || Math.hypot(e.clientX-startX, e.clientY-startY) > 3)) { moved = true; pending = { x:e.clientX, y:e.clientY, fine:e.shiftKey }; }
         if (commit && pending) paint();
         for (const [name, fn] of handlers) this._preview.removeEventListener(name, fn);
-        dragging = false; this._preview.style.cursor = 'grab'; calm.remove();
-        if (commit && (last.x !== origin.x || last.y !== origin.y)) this._layoutSet(this._layoutWith(key, last.x, last.y));
+        window.removeEventListener('keydown', cancelKey);
+        dragging = false; this._cancelLayoutDrag = null; this._preview.style.cursor = 'grab'; calm.remove();
+        this._layoutGuides([]); this._snapActive = null;
+        if (commit && !moved && wasSelected && multiple) { this._selection = new Set([key]); this._selected = key; }
+        if (commit && (last.x !== origin.x || last.y !== origin.y)) this._layoutSet(this._layoutWithDelta(ids, origins, last.x - origin.x, last.y - origin.y));
         else this._layoutPreview();
       };
-      const handlers = [['pointermove', move], ['pointerup', (e) => finish(e, true)], ['pointercancel', (e) => finish(e, false)]];
+      this._cancelLayoutDrag = () => finish({ pointerId: pointer }, false);
+      const cancelKey = e => { if (e.key === 'Escape') this._cancelLayoutDrag?.(); };
+      const handlers = [['pointermove', move], ['pointerup', (e) => finish(e, true)], ['pointercancel', (e) => finish(e, false)], ['lostpointercapture', (e) => finish(e, false)]];
+      window.addEventListener('keydown', cancelKey);
       for (const [name, fn] of handlers) this._preview.addEventListener(name, fn);
     }, true);
     // The preview must not open more-info dialogs or toggle devices.
@@ -3871,12 +4123,15 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       button:disabled{opacity:.45;cursor:default}
       .layout-editor{margin:0 0 16px;border:1px solid var(--divider-color,#ddd);border-radius:10px;padding:10px}
       .layout-editor summary{cursor:pointer;font-weight:600}.layout-editor p{font-size:13px;color:var(--secondary-text-color)}
-      .layout-buttons{display:flex;gap:6px;flex-wrap:wrap}.layout-ports{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}.layout-status{margin:8px 0;min-height:1.4em}
+      .layout-editor select{max-width:100%}.layout-editor [data-cmd=lock]{margin:6px}
+      .layout-selection{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.layout-selection label{white-space:nowrap}
+      .layout-buttons{display:flex;gap:6px;flex-wrap:wrap}.layout-ports{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
+      .layout-status{margin:8px 0;min-height:1.4em}
       .preview{user-select:none}.preview>*{display:block;min-width:0}
       .layout-zoom{display:flex;gap:6px;justify-content:flex-end;margin-bottom:6px}.layout-zoom button{padding:4px 10px;min-width:36px}
     </style><div id="w"></div>`;
     const w = root.getElementById('w');
-    this._preview = null; this._layoutStatus = null;
+    this._preview = null; this._layoutPreviewKey = null; this._layoutStatus = null;
     if (this._config.layout_editor_beta === true) this._layoutEditor(w);
     if (this._config.verteiler) {
       const note = document.createElement('p');
