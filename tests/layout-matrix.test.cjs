@@ -15,9 +15,9 @@ function setup(typ, pump, mode, trennung, heaters) {
       ...(pump === 'luft' ? {} : { quelle_ein: 'sensor.in', quelle_aus: 'sensor.out' }) },
     heizstab_oben: heaters & 1 ? heater : undefined, heizstab_unten: heaters & 2 ? heater : undefined };
 }
-function move(cfg, id, x, y, required) {
+function move(cfg, id, x, y, required, ports, maxExcess = 400) {
   const card = new Card();
-  card.setConfig({ ...cfg, layout: { version: 2, components: { [id]: { x, y } } } });
+  card.setConfig({ ...cfg, layout: { version: 2, components: { [id]: { x, y } }, ...(ports ? {ports} : {}) } });
   card._hass = { language: 'de', states: {} };
   const html = card._renderWithLayout();
   const result = card._layoutResult;
@@ -41,6 +41,10 @@ function move(cfg, id, x, y, required) {
       const [owner,name] = ref.split('.'), c = m.components[owner];
       const port = c ? { x: c.origin.x + c.ports[name].x, y: c.origin.y + c.ports[name].y } : m.junctions[ref];
       assert.equal(distance(p,port), 0, label);
+    }
+    if (key === 'fm-return' && maxExcess < 400) {
+      assert.equal(m.components.fm.ports.return.side, 'left');
+      assert.ok(length - distance(ps[0],ps.at(-1)) <= maxExcess, label);
     }
     if (length > distance(ps[0],ps.at(-1)) + 400) long = true;
   }
@@ -152,4 +156,31 @@ for (const typ of ['schicht', 'trennblech']) {
 
 test('raising the hot tank keeps its return clear of the upper supply', () => {
   for (const pump of pumps) move(setup('getrennt', pump, 'ruecklauf', 35, 0), 'hot-tank', 72, -6, true);
+});
+
+test('high splits keep the short pump routes and report all 768 outcomes', t => {
+  const counts = { applied:0, collision:0, unrouted:0, detour:0 };
+  for (const typ of [...types, 'kombi', 'hygiene']) for (const fm of types.includes(typ) ? [true,false] : [false]) {
+    for (const split of [60,65,70]) {
+      const cfg = setup(typ, 'sole', 'ruecklauf', split, 3);
+      if (!fm) delete cfg.fm;
+      for (let y = 155; y <= 310; y += 5) {
+        const required = fm && typ !== 'getrennt' && split === 60 && y >= 210 && y <= 225;
+        counts[move(cfg, 'wp', 330, y, required)]++;
+      }
+    }
+  }
+  t.diagnostic(JSON.stringify(counts));
+  assert.equal(Object.values(counts).reduce((a,b) => a+b), 768);
+  assert.equal(counts.detour, 0);
+  assert.deepEqual(counts, { applied:640, collision:128, unrouted:0, detour:0 });
+});
+
+test('manual left module ports retain the short automatic return with both heaters', () => {
+  const left = { mode:'manual', side:'left' };
+  for (const typ of ['schicht','trennblech']) {
+    const cfg = setup(typ, 'sole', 'ruecklauf', 50, 3);
+    for (const ports of [undefined, {'fm.supply':left}, {'fm.return':left}, {'fm.supply':left,'fm.return':left}])
+      move(cfg, 'wp', 330, 270, true, ports, 40);
+  }
 });

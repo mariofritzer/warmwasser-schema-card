@@ -17,7 +17,7 @@
        receives each emitted configuration like Home Assistant would.
        `?selftest=1` runs automated pointer checks and prints RESULT. -->
   <h1>Layout-Editor (Beta)</h1>
-  <p><button id="split">Getrennte Speicher + FM</button> <button id="single">Schichtspeicher + FM</button> <button id="wp">Mit Luft-Wärmepumpe</button> <button id="wp-sole">Mit Sole-WP</button> <button id="wp-water">Mit Wasser-WP</button> <button id="kombi">Kombispeicher</button> <button id="hygiene">Hygienespeicher</button> <button id="hs">Mit Heizstäben</button> <button id="wp-meter">WP mit Wärmemengenzähler (nicht unterstützt)</button></p>
+  <p><button id="split">Getrennte Speicher + FM</button> <button id="single">Schichtspeicher + FM</button> <button id="wp">Mit Luft-Wärmepumpe</button> <button id="wp-sole">Mit Sole-WP</button> <button id="wp-water">Mit Wasser-WP</button> <button id="kombi">Kombispeicher</button> <button id="hygiene">Hygienespeicher</button> <button id="hs">Mit Heizstäben</button> <button id="wp-meter">WP mit Wärmemengenzähler</button></p>
   <main><div id="editor"></div><div><div id="card"></div><pre id="config"></pre></div></main>
   <pre id="result"></pre>
   <script>window.onerror = (m, f, l, c, e) => { document.getElementById('result').textContent += 'RESULT ONERROR ' + m + ' ' + l + ':' + c + ' ' + (e && e.stack); };</script>
@@ -122,6 +122,7 @@
       check('heat pump offers one port group', editor._portControls.querySelectorAll('select').length === 1 && portSelect().value === 'auto' && /Auto \(links\)/.test(portSelect().options[0].textContent));
       portSelect().value = 'right'; portSelect().dispatchEvent(new Event('change'));
       check('manual right side is saved for both ports', config.layout?.ports?.['wp.lower-supply']?.side === 'right' && config.layout?.ports?.['wp.return']?.side === 'right' && card._layoutResult?.status === 'applied', layout());
+      const manualRight = layout();
       portSelect().value = 'auto'; portSelect().dispatchEvent(new Event('change'));
       check('auto removes the manual sides', !config.layout?.ports, layout());
       editor._selected = 'hot-tank'; editor._layoutControls();
@@ -133,15 +134,15 @@
       check('a manual tank side is drawn or rejected with a reason', accepted ? card._layoutResult?.status === 'applied' && config.layout?.ports?.['hot-tank.fm-supply']?.side === 'left'
         : /Rohrweg|überlappen/.test(editor._layoutStatus.textContent), layout() + ' / ' + editor._layoutStatus.textContent);
       editor._undoButton.click();
-      check('undo restores the previous port sides', layout() === before2, layout());
+      check('undo restores the previous accepted port sides', layout() === (accepted ? before2 : manualRight), layout());
       // Brine heat pump: the heat source follows the heat pump and can be moved on its own.
       install(base('getrennt', source('sole')));
       await drag('wp', 120, 120);
       check('drag brine heat pump moves the heat source along', config.layout?.components?.wp?.x === 450 && !config.layout?.components?.['heat-source'] &&
         card._layoutResult?.status === 'applied' && card._drawnModel.components['heat-source'].origin.x === 502, layout());
-      await drag('heat-source', 100, 0);   // from (502,524) to (602,524)
+      await drag('heat-source', 100, 0);
       check('drag heat source alone keeps both pipes routed', config.layout?.components?.['heat-source']?.x === 602 && card._layoutResult?.status === 'applied' &&
-        Object.keys(card._drawnModel.layoutRoutes).includes('source-out'), layout());
+        Object.keys(card._drawnModel.layoutRoutes).includes('source-out'), JSON.stringify({ layout: config.layout, result: card._layoutResult, routes: Object.keys(card._drawnModel?.layoutRoutes || {}) }));
       editor._selected = 'heat-source'; editor._layoutControls();
       check('heat source has no port side selection', editor._portControls.querySelectorAll('select').length === 0 && /Wärmequelle/.test(editor._componentSelect.selectedOptions[0].textContent));
       install(base('schicht', { ...source('sole'), heizstab_oben: { leistung: 'sensor.hs' }, heizstab_unten: { leistung: 'sensor.hs' } }));
@@ -156,7 +157,24 @@
       check('lowering the brine pump keeps the FM return beside the tank', config.layout?.components.wp.y === 270 &&
         card._layoutResult?.status === 'applied' && card._drawnModel.layoutRoutes['fm-return'].points.every(p => p.x >= 137 && p.y >= 90), layout());
       install(base('getrennt', { wp: { leistung: 'sensor.wp', wmz: 'sensor.wp' } }));
-      check('unsupported configuration offers no component', editor._componentSelect.options.length === 1);
+      await drag('wp', 120, 120);
+      check('WP meter moves with the supply', card._layoutResult?.status === 'applied' &&
+        card._drawnModel.connections['wp-upper-supply'].via.includes('wp-meter-point'), layout());
+      install(base('schicht', { heizkreise: [{ pumpe: 'sensor.wp' }] }));
+      await drag('manifolds', 0, 60);
+      check('heating circuits move as a group', !!config.layout?.components.manifolds && !!config.heizkreise[0].layout_id && card._layoutResult?.status === 'applied', layout());
+      const slots = Array.from({length:8}, (_,i) => ({ typ:'heizkoerper', richtung:i%2?'oben':'unten',
+        status:i===2?'blind':'aktiv', custom_field:'preserved' }));
+      install(base('schicht', { verteiler:{anschluesse:slots}, weiche:true }));
+      await drag('manifolds', 0, 60);
+      const saved = config.verteiler.anschluesse.map(s => s.layout_id);
+      install(config);
+      check('distributor reloads with eight IDs and closed blind ports', new Set(saved).size === 8 &&
+        config.verteiler.anschluesse.every((s,i) => s.layout_id === saved[i] && s.custom_field === 'preserved') &&
+        card._layoutResult?.status === 'applied' && card._drawnModel.components['distributor-slot-2'].ports.supply.closed, layout());
+      install(base('schicht', { solar: { kollektor: 'sensor.wp' } }));
+      await drag('solar-collector', -60, 0);
+      check('collector moves with solar pipes', !!config.layout?.components['solar-collector'] && card._layoutResult?.status === 'applied', layout());
       install({ ...base('getrennt'), layout_editor_beta: undefined, layout: { version: 2, components: { fm: { x: 380, y: 74 } } } });
       check('without beta option layout is ignored', card._layoutResult === null && !editor._preview);
       editor.setConfig({ ...config, layout_editor_beta: true });
