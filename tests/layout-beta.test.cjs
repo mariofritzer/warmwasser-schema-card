@@ -354,10 +354,13 @@ test('the valve in the supply is routed with combined returns through a moved te
     assert.ok(m.layoutRoutes['wp-valve-supply'].points.every((p) => p.y === m.layoutRoutes['wp-valve-supply'].points[0].y));
   }
 });
-test('a pipe around other components is rejected as a detour', () => {
+test('a valid long return around other components survives a reload', () => {
   // Heat pump close to the tanks: only one pipe fits between valve and tanks.
-  const { card } = render(withSupplyValve({ wp: { x: -175, y: 150 } }));
-  assert.equal(card._layoutResult.code, 'detour');
+  const model = reloadLayout(withSupplyValve({ wp: { x: -175, y: 150 } }));
+  const points = model.layoutRoutes['wp-upper-return'].points;
+  const dist = (a,b) => Math.abs(a.x-b.x) + Math.abs(a.y-b.y);
+  const length = points.slice(1).reduce((sum,p,i) => sum + dist(points[i],p), 0);
+  assert.ok(length - dist(points[0],points.at(-1)) > 400, 'exceeds the former cutoff');
 });
 test('the valve in the supply is routed with separate returns and with a brine source', () => {
   assert.equal(render(withSupplyValve({ wp: { x: 500, y: 150 } }, { ruecklauf_anbindung: 'getrennt' })).card._layoutResult.status, 'applied');

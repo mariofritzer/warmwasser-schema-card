@@ -877,23 +877,67 @@ function layoutNotice(code, de) {
     return (de ? `Das gespeicherte Layout enthält einen ungültigen Eintrag (${code}).` : `The saved layout contains an invalid entry (${code}).`) + shown;
   return (de ? 'Die gespeicherte Anordnung kann mit dieser Anlage derzeit nicht dargestellt werden.' : 'The saved arrangement cannot currently be displayed for this system.') + shown;
 }
-// Penalize the worst detour as well as total length, bends and bridges.
-function layoutRouteCost(routes) {
-  let score = 0, worst = 0, longest;
+// Compare a pipe to an independent length-only search. Keep the actual ports,
+// mandatory junctions and device clearances, but omit other pipes and plan guides.
+function layoutReferenceLength(endpoints, obstacles, length, clearance = 13) {
+  const { from, to, vias } = endpoints;
+  let lower = 0, prev = from;
+  for (const p of vias) { lower += dist(prev, p); prev = p; }
+  lower += dist(prev, to);
+  if (length <= lower) return length;
+  // Leaving the endpoint rectangle by d and coming back costs at least 2d.
+  // Keep owner bodies for the port escapes, even outside that reach.
+  const pad = clearance + 1 + (length - dist(from, to)) / 2;
+  const left = Math.min(from.x, to.x) - pad, right = Math.max(from.x, to.x) + pad;
+  const top = Math.min(from.y, to.y) - pad, bottom = Math.max(from.y, to.y) + pad;
+  const nearby = obstacles.filter(b => (b.owner != null && (b.owner === from.owner || b.owner === to.owner)) ||
+    (b.x <= right && b.x + b.width >= left && b.y <= bottom && b.y + b.height >= top));
+  const result = routeOrthogonalConnection({ from, to, vias, obstacles:nearby, clearance, lead:16, astar:true }, length);
+  // A validated branch may use a shorter lead than the general search grid
+  // allows. Never penalize it for the absence of an independent alternative.
+  return Math.min(length, result.length ?? length);
+}
+
+function layoutRouteCost(routes, reference, canRetry = () => true) {
+  let score = 0, worst = 0, longest, retry = false;
   for (const [id, r] of Object.entries(routes)) {
     const points = r.points.slice();
     normalizeDirectedPolyline(points, []);
     let length = 0;
     for (let i = 1; i < points.length; i++) length += dist(points[i - 1], points[i]);
-    const excess = length - dist(points[0], points.at(-1));
+    const features = 20 * (points.length - 2) + 60 * r.crossings.filter(c => c.bridge).length;
+    score += length + features;
+    // A validated route attaining the geometric lower bound is already shortest.
+    if (length <= dist(points[0], points.at(-1))) continue;
+    const excess = length - reference(id, points, length);
     if (excess > worst) { worst = excess; longest = id; }
-    score += length + 20 * (points.length - 2) + 60 * r.crossings.filter(c => c.bridge).length;
+    // Try more plans when the possible length saving outweighs the current
+    // bends and bridges. This only affects search effort, never validity.
+    if (excess > features && canRetry(id)) retry = true;
   }
-  return { score: score + worst, detour: worst > 400, longest };
+  return { score: score + worst, retry, longest };
 }
-function cheaperLayout(a, b) {
-  return a.detour === b.detour ? a.score < b.score : !a.detour;
+
+function layoutBatchCost(model, routes, geometry) {
+  const { resolve, obstacles } = geometry;
+  let branchObstacles;
+  const direction = (a, b) => a.x === b.x ? (a.y < b.y ? 'bottom' : 'top') : (a.x < b.x ? 'right' : 'left');
+  // Only the primary pipes can benefit from trying a different valve plan.
+  const canRetry = id => id.startsWith('wp-') || id.startsWith('fm-');
+  return layoutRouteCost(routes, (id, points, length) => {
+    const edge = model.connections[id], from = resolve(edge.from), to = resolve(edge.to);
+    from.direction = edge.startDirection || from.direction || direction(points[0], points[1]);
+    to.direction = edge.endDirection || to.direction || direction(points.at(-1), points.at(-2));
+    const endpoints = { from, to, vias: edge.via.map(resolve) };
+    if (/^(hk|solar|separator)-/.test(id)) {
+      // Branches are compiled with the heating bodies and five-unit half stroke.
+      branchObstacles ??= [...obstacles, ...(model.heatingAreas || [])];
+      return layoutReferenceLength(endpoints, branchObstacles, length, 5);
+    }
+    return layoutReferenceLength(endpoints, obstacles, length);
+  }, canRetry);
 }
+
 // Compile branches together so crossings share a paint order.
 function compileLayoutBranches(model, routes) {
   const edges = model.connections, parts = model.components, at = ref => diagramPort(model, ref);
@@ -1010,7 +1054,8 @@ function layoutDiagramModel(c, base = diagramModel(c)) {
     if (meter) meter.boundary = true;
     const overlap = layoutCollision(c, model);
     if (overlap) { if (!failure) { failure = 'collision'; detail = overlap; } return; }
-    const routes = routeDiagramConnections(model, routingIds);
+    const geometry = routingGeometry(model, routingIds);
+    const routes = routeDiagramConnections(model, routingIds, {}, geometry);
     if (Object.values(routes).every(r => r.status === 'routed') && (model.components.manifolds || model.components['solar-collector'])) {
       const joined = compileLayoutBranches(model, routes);
       if (joined.status !== 'routed') {
@@ -1022,8 +1067,6 @@ function layoutDiagramModel(c, base = diagramModel(c)) {
     }
     const bad = Object.values(routes).find((r) => r.status !== 'routed');
     if (bad) { failure ??= bad.code || bad.reason; detail ??= { route: Object.keys(routes).find(id => routes[id] === bad), related: bad.connectionIds }; return; }
-    const cost = layoutRouteCost(routes);
-    if (cost.detour && (model.connections['wp-valve-supply'] || base.geometry.yt >= 226)) { failure = 'detour'; detail = { route: cost.longest }; return; }
     if (meter) {
       const pipe = routes['wp-upper-supply'], points = pipe.points.slice();
       normalizeDirectedPolyline(points, []);
@@ -1055,30 +1098,31 @@ function layoutDiagramModel(c, base = diagramModel(c)) {
       if (!placed) { failure ??= 'meter-clearance'; return; }
       model.connections['wp-upper-supply'].via.push(j.id);
     }
+    const cost = layoutBatchCost(model, routes, geometry);
     model.layoutRoutes = routes;   // reused by the renderer
-    if (!best || cheaperLayout(cost, best.cost)) best = { model, cost };
+    if (!best || cost.score < best.cost.score) best = { model, cost };
   };
   const preferred = layoutVariant(c, parsed, {});
   if (preferred.components.wp &&
       (!preferred.components.fm || preferred.fmLeft === preferred.wpLeft)) {
     for (const plan of layoutPlans(preferred, parsed.components.valve)) {
       // Avoid raised valves when parallel runs fit.
-      if (plan.valveSide && best && !best.cost.detour) continue;
+      if (plan.valveSide && best && !best.cost.retry) continue;
       evaluate(layoutVariant(c, parsed, { plan }));
     }
   }
-  if (!best || best.cost.detour) evaluate(preferred);
+  if (!best || best.cost.retry) evaluate(preferred);
   // At high splits a higher pump outlet can free both lanes.
-  if (!best && preferred.components.wp?.ports['lower-supply'] && !parsed.components.valve && base.geometry.yt >= 226) {
+  if ((!best || best.cost.retry) && preferred.components.wp?.ports['lower-supply'] && !parsed.components.valve && base.geometry.yt >= 226) {
     for (const height of [32, 54, 18]) {
       const shifted = layoutVariant(c, parsed, { height });
       for (const plan of layoutPlans(shifted)) {
         evaluate(layoutVariant(c, parsed, { height, plan }));
-        if (best) break;
+        if (best && !best.cost.retry) break;
       }
-      if (best) break;
+      if (best && !best.cost.retry) break;
       evaluate(shifted);
-      if (best) break;
+      if (best && !best.cost.retry) break;
     }
   }
   const hot = preferred.components[c.typ === 'getrennt' ? 'hot-tank' : 'tank'];
@@ -1494,7 +1538,8 @@ function* raisedValvePlans(model, { guides, lane, width, cross, upper, lower, bu
 }
 
 // Clearance includes stroke. Only escape segments may cross their owner.
-function routeOrthogonalConnection(request) {
+function routeOrthogonalConnection(request, validatedLength) {
+  const lengthOnly = validatedLength !== undefined;
   const fail = (code, reason) => ({ status: 'failed', code, reason });
   const finite = n => typeof n === 'number' && Number.isFinite(n);
   const dirs = ['left', 'right', 'top', 'bottom'];
@@ -1560,6 +1605,22 @@ function routeOrthogonalConnection(request) {
   const vias = request.vias || [];
   if (vias.some(p => boxes.some(b => inside(p, b)))) return fail('no-route', 'A required via lies inside an inflated obstacle.');
   const anchors = [start, ...vias, end];
+  // Straight and one-bend paths that attain the bound need no grid.
+  const leads = lengthOnly ? dist(request.from, start) + dist(end, request.to) : 0;
+  if (lengthOnly && leads + dist(start, end) >= validatedLength)
+    return { status:'routed', length:validatedLength };
+  if (lengthOnly && !vias.length && (dist(start, end) || request.from.direction !== request.to.direction)) {
+    const forward = (port, a, b) => {
+      const [dx, dy] = vectors[port.direction];
+      return dx * (b.x - a.x) + dy * (b.y - a.y) >= 0;
+    };
+    for (const bend of [{x:start.x, y:end.y}, {x:end.x, y:start.y}]) {
+      if (!forward(request.from, start, dist(start, bend) ? bend : end) ||
+          !forward(request.to, end, dist(end, bend) ? bend : start)) continue;
+      if (!boxes.some(b => intersects(start, bend, b) || intersects(bend, end, b)))
+        return { status:'routed', length:leads + dist(start, end) };
+    }
+  }
   // Try direct guided legs before grid search. Both use the same obstacles.
   if (request.guided && !crossable.length) {
     const points = [request.from, start];
@@ -1679,13 +1740,14 @@ function routeOrthogonalConnection(request) {
       if (crossings === -2) continue;
       if (crossable.length && direction !== cur.direction && (band(cur.x, cur.y) || nearBridge(cur, direction, crossings))) continue;
       const stage = advance(x, y, cur.stage), nextKey = key(x, y, direction, stage);
-      const cost = cur.cost + Math.abs(X[cur.x] - X[x]) + Math.abs(Y[cur.y] - Y[y]) + (direction === cur.direction ? 0 : 20) + crossings * 60;
+      const cost = cur.cost + Math.abs(X[cur.x] - X[x]) + Math.abs(Y[cur.y] - Y[y]) + (lengthOnly || direction === cur.direction ? 0 : 20) + crossings * 60;
       if (cost >= distance[nextKey]) continue;
       distance[nextKey] = cost; previous[nextKey] = cur.key;
       push({ x, y, direction, stage, cost, f: cost + estimate(x, y, stage), key: nextKey });
     }
   }
   if (finish < 0) return fail('no-route', 'No obstacle-free orthogonal route satisfies the ports and required vias.');
+  if (lengthOnly) return { status:'routed', length:leads + distance[finish] };
   const raw = [];
   for (let k = finish; k >= 0; k = previous[k]) {
     const cell = Math.floor(k / (4 * S));
@@ -1858,16 +1920,7 @@ function compilePipeRoutes(routes, options = {}) {
 }
 
 // Resolve model references without mutating geometry or confusing bounds with obstacles.
-function routeDiagramConnections(model, ids, options = {}) {
-  const result = {}, candidates = [];
-  const primary = [...fmRouteIds(model), ...wpPrimaryIds(model)];
-  // The source pipes may accompany the primary batch (layouts only).
-  const sourceIds = ['source-in', 'source-out'];
-  if (model.components.wp && (model.components.fm || model.layoutRouting) && ids.some(id => primary.includes(id)) &&
-      primary.some(id => !ids.includes(id))) {
-    for (const id of ids) result[id] = { status:'unsupported', reason:'incomplete-batch' };
-    return result;
-  }
+function routingGeometry(model, ids) {
   const resolve = ref => {
     const j = model.junctions[ref];
     if (j) return { x: j.x, y: j.y, medium: j.medium, ref, owner: ref, junction: true };
@@ -1904,6 +1957,20 @@ function routeDiagramConnections(model, ids, options = {}) {
     const j = model.junctions[ref];
     if (j) obstacles.push({ id: ref, owner: ref, x: j.x - 6, y: j.y - 6, width: 12, height: 12 });
   }
+  return { resolve, obstacles };
+}
+
+function routeDiagramConnections(model, ids, options = {}, geometry) {
+  const result = {}, candidates = [];
+  const primary = [...fmRouteIds(model), ...wpPrimaryIds(model)];
+  // The source pipes may accompany the primary batch (layouts only).
+  const sourceIds = ['source-in', 'source-out'];
+  if (model.components.wp && (model.components.fm || model.layoutRouting) && ids.some(id => primary.includes(id)) &&
+      primary.some(id => !ids.includes(id))) {
+    for (const id of ids) result[id] = { status:'unsupported', reason:'incomplete-batch' };
+    return result;
+  }
+  const { resolve, obstacles } = geometry || routingGeometry(model, ids);
   for (const id of ids) {
     const edge = model.connections[id];
     if (!edge) { result[id] = { status:'failed', code:'unknown-reference' }; continue; }
@@ -1995,6 +2062,10 @@ function sequentialLayoutRoutes(candidates, obstacles) {
     const compiled = compilePipeRoutes(placed.map(({ endpoints, ...route }) => route), { radius:8, bridgeRadius:6, halfWidth:5, obstacles });
     return compiled.status === 'routed' ? { compiled } : { failed: compiled.connectionIds?.at(-1) };
   };
+  const reference = (id, points, length) => {
+    const { endpoints } = candidates.find(c => c.id === id);
+    return layoutReferenceLength(endpoints, obstacles, length);
+  };
   // Prefer short routes without crossings.
   for (const crossing of [false, true]) {
     let order = [...candidates].sort((a, b) => span(a) - span(b));
@@ -2007,13 +2078,13 @@ function sequentialLayoutRoutes(candidates, obstacles) {
       seen.add(signature);
       const result = attempt(order, crossing);
       if (result.compiled) {
-        const cost = layoutRouteCost(result.compiled.routes);
-        if (!cost.detour) return result.compiled;
+        const cost = layoutRouteCost(result.compiled.routes, reference);
+        if (!cost.retry) return result.compiled;
         // Give the longest detour first choice once and keep the cheaper valid batch.
         const first = order.find(c => c.id === cost.longest);
         if (first && first !== order[0]) {
           const retry = attempt([first, ...order.filter(c => c !== first)], true);
-          if (retry.compiled && cheaperLayout(layoutRouteCost(retry.compiled.routes), cost)) return retry.compiled;
+          if (retry.compiled && layoutRouteCost(retry.compiled.routes, reference).score < cost.score) return retry.compiled;
         }
         return result.compiled;
       }

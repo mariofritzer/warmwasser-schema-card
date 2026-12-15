@@ -55,8 +55,12 @@ wählt Warmwasser- und Pufferspeicher gemeinsam aus.
 
 ### Format
 
-Gespeichert wird das Format aus dem Konzept (`docs/layout-editor-router-concept.md`),
-Koordinaten in SVG-Einheiten:
+**Vor einem Versionswechsel die YAML-Konfiguration sichern.** Während der Beta
+kann sich das Layoutformat ändern. Ältere Beta-Editoren können unbekannte
+Felder beim Speichern entfernen, etwa beim Wechsel der Anschlussseite. Nach
+einem Downgrade die Karte nur mit einer passenden Sicherung bearbeiten.
+
+Das folgende Beispiel verwendet absolute SVG-Koordinaten.
 
 ```yaml
 layout:
@@ -148,13 +152,15 @@ kann der FM-Rücklauf auf der Pumpenseite vorbeiführen. Bei einer Kreuzung nahe
 einer Ecke prüft der Editor zusätzlich eine Variante mit engeren Bögen. Rohrbreite,
 Brückengröße und Mindestabstände bleiben dabei gleich.
 
-Der Editor vergleicht vollständige Leitungsführungen und gewichtet den größten
-Umweg zusätzlich. Die Suche ist begrenzt. Besonders bei hohen Trennungen oder
+Für jede Leitung berücksichtigt der Editor, wie viel Weg Geräte, Anschlussrichtungen
+und verpflichtende Abzweige erfordern. Er vergleicht ganze Anordnungen anhand
+von Rohrlänge, Bögen, Brücken und dem größten vermeidbaren Umweg. Auch eine
+lange Leitung kann gültig sein. Die Suche bleibt begrenzt. Bei hohen Trennungen oder
 manuell fixierten Bauteilen sind weiterhin Umwege möglich. Kann die Karte eine
 gespeicherte Anordnung nicht zeichnen, zeigt sie die Standardansicht mit einem
 kurzen Hinweis. Die gespeicherten Werte bleiben erhalten.
 
-[Bilder, Messwerte und Testablauf](layout-editor-performance.md)
+[Bilder, Messwerte und Testablauf](layout-editor-performance.md) · [Vergleich der Routenbewertung](layout-routing-cost.md)
 
 ### Lokal testen
 
@@ -225,8 +231,12 @@ and the buffer tank together.
 
 ### Format
 
-The format follows the concept (`docs/layout-editor-router-concept.md`), coordinates
-in SVG units:
+**Back up the card YAML before switching versions.** The layout format can
+change during the beta. Older beta editors can discard unfamiliar fields when
+saving, for example after changing a port side. After a downgrade, use a
+matching backup before editing the card.
+
+The example below uses absolute SVG coordinates.
 
 ```yaml
 layout:
@@ -309,8 +319,10 @@ fixed valve in either the supply or the return. When a crossing is close to a
 corner, the editor also tries tighter bends while keeping the pipe width, bridge
 size and minimum clearances unchanged.
 
-The editor compares complete pipe layouts and gives extra weight to the largest
-detour. The search is bounded. High splits and pinned components can still lead
+For each pipe, the editor accounts for the distance required by obstacles, port
+directions and mandatory junctions. It compares complete layouts by length,
+bends, bridges and the largest avoidable detour. Even a long pipe can be valid.
+The search is bounded. High splits and pinned components can still lead
 to long routes. If a saved arrangement cannot be drawn, the card shows the
 standard diagram with a short notice and keeps the saved values.
 

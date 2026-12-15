@@ -4,6 +4,30 @@ Der Branch `codex/layout-editor-interaction` baut auf `upstream/main`
 (`a845be8`, PR #43) auf. Der Kartenstand ist `5cb98e6`, die Browserprüfungen
 liegen in `23173ec`. Vor dem nächsten PR den dann aktuellen Merge-Stand prüfen.
 
+## Festlegungen für Handoff 03
+
+Diese Festlegungen betreffen die geplante manuelle Rohrführung. Der aktuelle
+Editor speichert weiterhin ausschließlich das bisherige Layout V2.
+
+- Manuelle Wegpunkte und Endpunkte fixierter Geraden liegen an absoluten
+  Positionen im Schema. Auch halbe SVG-Einheiten müssen beim Speichern und
+  Laden erhalten bleiben. Beim Verschieben eines Geräts bleiben diese Punkte
+  stehen. Nur freie Teilstücke werden neu verbunden. Kann die Leitung dadurch
+  nicht mehr verlegt werden, bleiben die Vorgaben zur Korrektur erhalten.
+- Für frühere Beta-Editoren genügt der Versionshinweis im Beta-Leitfaden.
+  Ein älterer Editor kann unbekannte Felder beim Ändern der Anschlussseite
+  entfernen. Für die manuelle Rohrführung ist keine Rückportierung vorgesehen.
+- Vorschlag zur Zuordnung nach dem Umsortieren der Heizkreise oder
+  Verteilerplätze. Für Listeneinträge stellt das Modell aus `layout_id`
+  oder `id` bereits eine stabile `layoutId` für Bauteil und Leitung bereit.
+  Diese Kennung und die fachlichen Anschlüsse beim Laden prüfen. Bei fehlender
+  Zuordnung die Vorgabe mit Hinweis erhalten. Die aktuelle Listenposition
+  eignet sich dafür nicht.
+- Die [dynamische Bewertung](layout-routing-cost.md) bezieht bereits echte
+  Abzweige ein. Künftig müssen manuelle Vorgaben auch die Referenzsuche binden,
+  damit ein beabsichtigter Umweg keine Zusatzstrafe erhält. Ein Wegpunkt allein
+  erzeugt keinen hydraulischen Abzweig.
+
 ## Bedienung
 
 - Ein Klick wählt ein Gerät, Ziehen bewegt die Auswahl. Strg-/Cmd-Klick und
