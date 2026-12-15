@@ -191,19 +191,25 @@ behaviour, including the separate-tank FWM return correction from
 That return represents the installation discussed in the issue; it is not a
 universal hydraulic rule. The model describes the diagram, not a plumbing design.
 
+## Layout editor (beta)
+
+The per-card `layout_editor_beta: true` option enables the experimental visual
+editor. It currently arranges tanks, an external fresh-water module, a heat pump
+and valve, brine/water source, additional heat, and solar collector. Move classic
+heating circuits or the flexible distributor as a group. The hydraulic separator
+can be moved separately. See the
+[bilingual beta guide](docs/layout-editor-beta.md) for YAML, supported cases and
+known limits.
+
 See the [bilingual plan and decisions](docs/component-model-plan.md) for scope,
 alternatives, branch dependencies and follow-up work. Installation remains a
 single JavaScript file with no runtime dependencies or build step.
 
-The next routing step adds an internal orthogonal router, initially connected to
-the FWM supply/return for a limited set of internally moved components. Standard
-cards retain their existing paths. See [routing scope and geometry contracts](docs/pipe-routing.md)
-for supported cases, explicit failures and follow-up work; this adds no layout
-configuration or layout editor.
-
-The [heat-pump/FWM follow-up](docs/complex-pipe-routing.md) routes all seven
-external primary connections together, including crossing bridges. Activation
-still requires internal geometry probes; ordinary cards retain their fixed paths.
+The experimental layout editor builds on this model and router. Its current
+coverage and restrictions are listed in the [bilingual beta guide](docs/layout-editor-beta.md).
+The [routing scope and geometry contracts](docs/pipe-routing.md) and
+[heat-pump/FWM routing notes](docs/complex-pipe-routing.md) describe the router's
+supported cases and geometry checks.
 
 Development checks (Node.js 22 or newer; no packages to install):
 

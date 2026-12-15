@@ -146,22 +146,26 @@ Dieser Rücklauf bildet die im Issue beschriebene Anlage ab und ist keine
 allgemeingültige hydraulische Regel. Das Modell beschreibt das Diagramm und ist
 keine Verrohrungsplanung.
 
+## Layout-Editor (Beta)
+
+Die kartenbezogene Option `layout_editor_beta: true` aktiviert den experimentellen
+visuellen Editor. Derzeit lassen sich Speicher, externes Frischwassermodul,
+Wärmepumpe und Ventil, Sole-/Wasserquelle, Zusatzwärme und Solarkollektor
+anordnen. Klassische Heizkreise oder den flexiblen Verteiler verschiebst du
+als Gruppe. Die hydraulische Weiche lässt sich separat platzieren. YAML, unterstützte Fälle und bekannte Grenzen stehen im
+[zweisprachigen Beta-Leitfaden](docs/layout-editor-beta.md).
+
 Der [zweisprachige Plan mit Entscheidungen](docs/component-model-plan.md)
 beschreibt Umfang, Alternativen, Branch-Abhängigkeiten und Folgeschritte. Für die
 Installation bleibt es bei einer JavaScript-Datei ohne Laufzeitabhängigkeiten
 und ohne Build-Schritt.
 
-Der nächste Routing-Schritt ergänzt einen internen orthogonalen Router, zunächst
-für FM-Vorlauf und -Rücklauf in begrenzten Konfigurationen mit intern verschobenen
-Komponenten. Standardkarten behalten ihre bisherigen Rohrwege. Der
-[Routing-Umfang und Geometrievertrag](docs/pipe-routing.md) beschreibt unterstützte
-Fälle, ausdrückliche Fehler und Folgeschritte. Es entstehen keine neue
-Layout-Konfiguration und kein Layout-Editor.
-
-Der [Folgeschritt für WP/FM-Kombinationen](docs/complex-pipe-routing.md) berechnet
-alle sieben äußeren Primärleitungen gemeinsam, einschließlich Kreuzungsbrücken.
-Auch diese Erweiterung wird bisher ausschließlich durch interne Geometrieproben
-aktiviert; normale Karten behalten ihre festen Pfade.
+Der experimentelle Layout-Editor baut auf diesem Modell und Router auf. Den
+aktuellen Umfang und die Einschränkungen beschreibt der
+[zweisprachige Beta-Leitfaden](docs/layout-editor-beta.md). Der
+[Routing-Umfang und Geometrievertrag](docs/pipe-routing.md) sowie die
+[WP/FM-Routingnotizen](docs/complex-pipe-routing.md) dokumentieren unterstützte
+Fälle und Geometrieprüfungen.
 
 Entwicklungsprüfungen (Node.js ab Version 22; keine Pakete zu installieren):
 
