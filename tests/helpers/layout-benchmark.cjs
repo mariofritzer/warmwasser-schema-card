@@ -5,7 +5,7 @@ const { pathToFileURL } = require('node:url');
 const { resolve } = require('node:path');
 const { scenarios } = require('./legacy-render.cjs');
 
-async function measure({ scenario, repeats }) {
+async function measure({ scenario, repeats, exact }) {
   Object.assign(hass.states, scenario.states);
   const { heizkreise, ...large } = scenario.config;
   large.layout_editor_beta = true;
@@ -56,7 +56,7 @@ async function measure({ scenario, repeats }) {
       const fire = (type, i) => {
         const {x, y} = at(i);
         p.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerId: 7,
-          button: 0, isPrimary: true, clientX: x, clientY: y }));
+          button: 0, shiftKey: exact, isPrimary: true, clientX: x, clientY: y }));
       };
       if (editor._layoutHit({clientX:at(0).x,clientY:at(0).y})?.key !== id) throw Error('missed ' + id);
       fire('pointerdown', 0);
@@ -66,7 +66,9 @@ async function measure({ scenario, repeats }) {
       }
       await phase('save', () => fire('pointerup', steps));
       if (card._layoutResult?.status !== 'applied') throw Error(id + ' not applied');
-      rows.at(-1).target = config.layout.components[id];
+      const target = config.layout.components[id];
+      if (exact && (target.x !== b.origin.x + dx || target.y !== b.origin.y + dy)) throw Error(id + ' missed exact endpoint');
+      rows.at(-1).target = target;
     }
   }
   return rows;
@@ -80,8 +82,8 @@ async function measure({ scenario, repeats }) {
     await page.goto(pathToFileURL(resolve(__dirname,'layout-beta.html')).href);
     const scenario = scenarios().find(s => s.name === 'full-system-schicht');
     const repeats = Number(process.argv[2] || 5);
-    const rows = await page.evaluate(measure, { scenario, repeats });
-    console.log(JSON.stringify({ browser: browser.version(), repeats, rows }));
+    const exact = process.argv.includes('--exact');
+    const rows = await page.evaluate(measure, { scenario, repeats, exact });
+    console.log(JSON.stringify({ browser: browser.version(), repeats, exact, rows }));
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });
-
