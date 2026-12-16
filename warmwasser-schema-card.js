@@ -865,7 +865,7 @@ function parseLayout(c, model) {
   if (layout.version === 1) return fail('invalid', 'legacy-version');
   if (layout.version !== 2) return fail('invalid', 'unsupported-version');
   if (Object.keys(layout).some((k) => !['version', 'components', 'ports', 'locked', 'routes', 'valve_upper'].includes(k))) return fail('invalid', 'invalid-layout');
-  if (layout.valve_upper !== undefined && (!hasSupplyOutlets(model) ||
+  if (layout.valve_upper !== undefined && (!splitValve(model) ||
       !['auto', 'hot-tank', 'buffer-tank'].includes(layout.valve_upper))) return fail('invalid', 'invalid-layout');
   const valveUpper = layout.valve_upper === 'auto' ? undefined : layout.valve_upper;
   if (model.invalidListIds) return fail('invalid', 'duplicate-id');
@@ -1206,26 +1206,26 @@ function manualSectionConflict(points, junctions, constraints) {
   });
 }
 
-function hasSupplyOutlets(model) {
-  return !!(model?.components['hot-tank'] && model.connections['wp-valve-supply']);
+function splitValve(model) {
+  if (!model?.components['hot-tank']) return null;
+  if (model.connections['wp-valve-supply']) return 'supply';
+  if (model.connections['wp-valve-return']) return 'return';
+  return null;
 }
 
-// Separate tanks can have different inlet heights even when their tops align.
-// Compare both assignments for side-by-side tanks using the whole routing cost.
-// Keep connection IDs and saved waypoints attached to the destination tank.
-function supplyOutletVariants(model, upper) {
-  if (!hasSupplyOutlets(model)) return [model];
+function adjacentTanks(model) {
   const hot = model.components['hot-tank'], buffer = model.components['buffer-tank'];
-  const overlap = hot.origin.y < buffer.origin.y + buffer.bounds.height &&
+  return hot && buffer && hot.origin.y < buffer.origin.y + buffer.bounds.height &&
     buffer.origin.y < hot.origin.y + hot.bounds.height;
-  if (!upper && !overlap) upper = hot.origin.y < buffer.origin.y ? 'hot-tank' : 'buffer-tank';
-  if (upper === 'hot-tank') return [model];
-  const edges = model.connections;
-  const swapped = { ...model, valveSwapped:true, connections: { ...edges,
-    'wp-upper-supply': { ...edges['wp-upper-supply'], from:'valve.lower' },
-    'wp-lower-supply': { ...edges['wp-lower-supply'], from:'valve.upper' }
-  } };
-  return upper === 'buffer-tank' ? [swapped] : [model, swapped];
+}
+
+// Keep IDs and manual paths attached to their tank. Only the valve end changes.
+function swapValveBranches(model) {
+  const supply = !!model.connections['wp-valve-supply'];
+  const branch = supply ? 'supply' : 'return', end = supply ? 'from' : 'to';
+  model.connections['wp-upper-' + branch][end] = 'valve.lower';
+  model.connections['wp-lower-' + branch][end] = 'valve.upper';
+  model.valveSwapped = true;
 }
 
 function layoutDiagramModel(c, base = diagramModel(c), force = false) {
@@ -1237,16 +1237,30 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
   const routingIds = primaryRouteIds(base);
   for (const { id, routingPolicy } of Object.values(base.connections))
     if (routingPolicy === 'external' && !routingIds.includes(id) && !/^(hk|solar)-/.test(id)) routingIds.push(id);
-  const evaluate = (model) => {
+  const evaluate = (flip, model = layoutVariant(c, parsed, flip)) => {
+    const branch = splitValve(model);
+    // Compare both orders for side-by-side tanks. A guided return plan
+    // already specifies its inlet order. Manual choices always take priority.
+    if (branch && !parsed.valveUpper && adjacentTanks(model) && !(branch === 'return' && flip.plan)) {
+      // Meter placement and heating tees can mutate a candidate during evaluation.
+      const other = layoutVariant(c, parsed, flip);
+      swapValveBranches(other);
+      evaluateRoutes(model);
+      evaluateRoutes(other);
+      return;
+    }
+    const swap = parsed.valveUpper ? parsed.valveUpper === 'buffer-tank'
+      : branch === 'supply' ? model.components['buffer-tank'].origin.y < model.components['hot-tank'].origin.y
+      : flip.plan?.swapReturns;
+    if (swap) swapValveBranches(model);
+    evaluateRoutes(model);
+  };
+  const evaluateRoutes = model => {
     const meter = model.components['wp-meter'];
     if (meter) meter.boundary = true;
     const overlap = layoutCollision(c, model);
     if (overlap) { if (!failure) { failure = 'collision'; detail = overlap; } return; }
     const geometry = routingGeometry(model, routingIds);
-    for (const variant of supplyOutletVariants(model, parsed.valveUpper)) evaluateRoutes(variant, geometry);
-  };
-  const evaluateRoutes = (model, geometry) => {
-    const meter = model.components['wp-meter'];
     const routes = routeDiagramConnections(model, routingIds, {}, geometry);
     if (Object.values(routes).every(r => r.status === 'routed') && (model.components.manifolds || model.components['solar-collector'])) {
       const joined = compileLayoutBranches(model, routes);
@@ -1322,13 +1336,7 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
     const refs = ['fm.supply', 'fm.return', 'hot-tank.fm-supply', 'hot-tank.fm-return'];
     for (const side of ['right', 'left']) {
       if (refs.some(ref => parsed.ports[ref] && parsed.ports[ref] !== side)) continue;
-      const stacked = layoutVariant(c, parsed, { fm: side === 'left', fmSide: side });
-      // A 20-unit lane clears both the port escape and the bridge at
-      // the return bend (8 bend + 6 bridge + 5 half stroke, plus 1).
-      const sign = side === 'right' ? 1 : -1;
-      const outer = Math.max(...refs.map(ref => sign * diagramPort(stacked, ref).x));
-      stacked.fmLanes = { 'fm-supply': sign * (outer + 20), 'fm-return': sign * (outer + 40) };
-      evaluate(stacked);
+      evaluate({ fm: side === 'left', fmSide: side, fmRefs: refs });
     }
     if (best && !best.cost.retry) return { status: 'applied', model: best.model };
   }
@@ -1337,27 +1345,38 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
     for (const plan of layoutPlans(preferred, parsed.components.valve)) {
       // Avoid raised valves when parallel runs fit.
       if (plan.valveSide && best && !best.cost.retry) continue;
-      evaluate(layoutVariant(c, parsed, { plan }));
+      evaluate({ plan });
     }
   }
-  if (!best || best.cost.retry) evaluate(preferred);
+  if (!best || best.cost.retry) evaluate({}, preferred);
   // At high splits a higher pump outlet can free both lanes.
   if ((!best || best.cost.retry) && preferred.components.wp?.ports['lower-supply'] && !parsed.components.valve && base.geometry.yt >= 226) {
     for (const height of [32, 54, 18]) {
       const shifted = layoutVariant(c, parsed, { height });
       for (const plan of layoutPlans(shifted)) {
-        evaluate(layoutVariant(c, parsed, { height, plan }));
+        evaluate({ height, plan });
         if (best && !best.cost.retry) break;
       }
       if (best && !best.cost.retry) break;
-      evaluate(shifted);
+      evaluate({ height }, shifted);
       if (best && !best.cost.retry) break;
     }
   }
   // Mirror only ambiguous positions, never route around the far side.
-  if (fmFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft }));
-  if (wpFlip) evaluate(layoutVariant(c, parsed, { wp: !preferred.wpLeft }));
-  if (fmFlip && wpFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft, wp: !preferred.wpLeft }));
+  if (fmFlip) evaluate({ fm: !preferred.fmLeft });
+  if (wpFlip) evaluate({ wp: !preferred.wpLeft });
+  if (fmFlip && wpFlip) evaluate({ fm: !preferred.fmLeft, wp: !preferred.wpLeft });
+  // Reversed inlets can require a turn below both returns. Keep room
+  // for the 18-unit pump escape and the 16-unit valve escape.
+  if (!best && parsed.valveUpper && !parsed.components.valve && splitValve(preferred) === 'return') {
+    const returns = ['wp-upper-return', 'wp-lower-return'].map(id => diagramPort(preferred, preferred.connections[id].from).y);
+    const pump = diagramPort(preferred, 'wp.return'), valve = preferred.components.valve;
+    const gap = 18 + 16, y = Math.max(...returns) + 18;
+    const x = preferred.wpLeft ? pump.x + gap : pump.x - gap - valve.bounds.width;
+    const returnValve = { x, y }, lowered = layoutVariant(c, parsed, { returnValve });
+    for (const plan of layoutPlans(lowered, true)) evaluate({ returnValve, plan });
+    if (!best || best.cost.retry) evaluate({ returnValve }, lowered);
+  }
   if (!best && failure !== 'collision' && failure !== 'route-conflict' && Object.keys(parsed.routes || {}).length) {
     const route = detail?.related?.find(id => parsed.routes[id]) || Object.keys(parsed.routes)[0];
     return { status:'unsupported', code:'route-conflict', detail:{route, related:detail?.related} };
@@ -1390,8 +1409,10 @@ function layoutVariant(c, parsed, flip) {
     valve.origin.x = left ? pump.origin.x + pump.bounds.width + gap : pump.origin.x - gap - valve.bounds.width;
     valve.origin.y = valve.baseOrigin.y + tank.origin.y - tank.baseOrigin.y;
     if (supplyValve) valve.origin.y = pump.origin.y + pump.ports['valve-supply'].y - valve.ports.wp.y;
+    else if (adjacentTanks(model)) valve.origin.y = pump.origin.y + pump.ports.return.y - valve.ports.wp.y;
     if (flip.plan) Object.assign(valve.origin, flip.plan.valve);
   }
+  if (flip.returnValve) Object.assign(valve.origin, flip.returnValve);
   model.layoutRouting = true;
   model.manualRoutes = parsed.routes || {};
   const rail = model.components.manifolds;
@@ -1532,13 +1553,15 @@ function layoutVariant(c, parsed, flip) {
     }
   }
   if (flip.plan) {
-    if (flip.plan.swapReturns) {
-      model.connections['wp-upper-return'].to = 'valve.lower';
-      model.connections['wp-lower-return'].to = 'valve.upper';
-      model.valveSwapped = true;
-    }
     model.layoutGuides = flip.plan.guides;
     if (model.junctions['return-junction']) model.layoutGuides['wp-upper-return'].at(-1).y = model.junctions['return-junction'].y;
+  }
+  if (flip.fmSide) {
+    // A 20-unit lane clears both the port escape and the bridge at
+    // the return bend (8 bend + 6 bridge + 5 half stroke, plus 1).
+    const sign = flip.fmSide === 'right' ? 1 : -1;
+    const outer = Math.max(...flip.fmRefs.map(ref => sign * diagramPort(model, ref).x));
+    model.fmLanes = { 'fm-supply': sign * (outer + 20), 'fm-return': sign * (outer + 40) };
   }
   const owner = fm || wp || hot;
   const offset = { x: owner.origin.x - owner.baseOrigin.x, y: owner.origin.y - owner.baseOrigin.y };
@@ -3230,7 +3253,7 @@ function renderValve({ WP, W, model, more, CK, CW, vb, supply }) {
   // Swapped outlets (layouts): the upper outlet feeds the buffer.
   if (model.valveSwapped && vb !== null) vb = 1 - vb;
   // On the split supply valve the side port is the common pump inlet.
-  const symbol = renderMischer(vx, vy, CK, W.ventil ? vb : null, CW, CK, d, model.layoutRouting && hasSupplyOutlets(model));
+  const symbol = renderMischer(vx, vy, CK, W.ventil ? vb : null, CW, CK, d, model.layoutRouting && !!splitValve(model));
   return W.ventil ? `<g${more(W.ventil)}>${symbol}</g>` : symbol;
 }
 
@@ -4197,12 +4220,16 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   }
   _layoutValveControl() {
     const select = this._valveUpper;
+    const branch = splitValve(this._preview?._baseModel);
     const target = this._layoutMode === 'pipes'
-      ? ['wp-upper-supply', 'wp-lower-supply'].includes(this._pipeKey)
+      ? this._pipeKey === 'wp-upper-' + branch || this._pipeKey === 'wp-lower-' + branch
       : this._selected === 'valve';
-    select.parentElement.hidden = !target || !hasSupplyOutlets(this._preview?._baseModel);
+    select.parentElement.hidden = !target || !branch;
     if (select.parentElement.hidden) return;
     const de = this._layoutDe(), hot = de ? 'Warmwasser' : 'Hot water', buffer = de ? 'Puffer' : 'Buffer';
+    select.previousElementSibling.textContent = branch === 'return'
+      ? (de ? 'Oberer Ventileingang' : 'Upper valve inlet')
+      : (de ? 'Oberer Ventilausgang' : 'Upper valve outlet');
     const current = this._preview._drawnModel?.valveSwapped ? buffer : hot;
     const value = this._config.layout?.valve_upper || 'auto';
     select.options[0].text = value === 'auto' ? `Auto (${current})` : 'Auto';
@@ -4636,7 +4663,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       `<label>${de ? 'Komponente' : 'Component'} <select class="component-select"></select></label>` +
       `<div class="layout-selection"></div><label><input type="checkbox" data-layout-fine> ${de ? 'Feinschritt (1 Einheit)' : 'Fine movement (1 unit)'}</label>` +
       `<button type="button" data-cmd="lock"></button><div class="layout-ports"></div>` +
-      `<label class="valve-upper" hidden>${de ? 'Oberer Ventilausgang' : 'Upper valve outlet'} <select data-valve-upper>` +
+      `<label class="valve-upper" hidden><span></span> <select data-valve-upper>` +
       `<option value="auto">Auto</option><option value="hot-tank">${de ? 'Warmwasser' : 'Hot water'}</option>` +
       `<option value="buffer-tank">${de ? 'Puffer' : 'Buffer'}</option></select></label>` +
       `<div class="layout-status" role="status" aria-live="polite"></div>` +

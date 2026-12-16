@@ -43,11 +43,13 @@ Automatische Richtungswechsel, Brücken und SVG-Pfadtexte bleiben abgeleitet.
 
 ## Prüfung und Grenzen
 
-- 733 Node-Tests. Der Vergleich mit `942851d` über 459 Szenarien ergab bei
+- Der Vergleich des ursprünglichen Rohr-Editors (`463169e`, 733 Node-Tests)
+  mit `942851d` über 459 Szenarien ergab bei
   denselben Gerätepositionen ohne manuelle Vorgaben identische Statuswerte,
   Pfade und HTML-Ausgaben. 121 dieser Szenarien ergaben ein angewandtes
   Layout. Die übrigen enthielten auch Konfigurationen ohne das bewegte Gerät.
-- Je 120 Browserprüfungen für jede Kombination aus 390, 900 und 1440 Pixeln
+- Mit Vollbild, FM-Routing und Ventilzuordnung umfasst die Prüfung 740
+  Node-Tests und je 149 Browserprüfungen bei 390, 900 und 1440 Pixeln
   mit 50, 100 und 300 Prozent Zoom. Die [Testseite](../tests/helpers/layout-beta.html)
   verwendet simulierte HA-Daten und gibt die Konfiguration synchron zurück.
   Zusätzlich wurden ein Mauszug und eine Touch-Geste in Chromium geprüft.
@@ -60,7 +62,7 @@ Automatische Richtungswechsel, Brücken und SVG-Pfadtexte bleiben abgeleitet.
   sind maximal zwölf Vorgaben erlaubt, um das Suchgitter zu begrenzen. Vor dem
   Wechsel auf ältere Beta-Editoren die YAML-Konfiguration sichern.
 
-## Vergleich mit Handoff 02
+## Vergleich mit Handoff 02 vor der Vollbild- und Ventilerweiterung
 
 [Messaufbau und Bewegungen](layout-editor-performance.md) entsprechen Handoff 02.
 Die Basis `942851d` enthält bereits die dynamische Bewertung. Gemessen wurde

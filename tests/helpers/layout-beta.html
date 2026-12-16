@@ -434,7 +434,7 @@
       const outlet = () => editor.shadowRoot.querySelector('[data-valve-upper]');
       const change = (select,value) => { select.value=value; select.dispatchEvent(new Event('change',{bubbles:true})); };
       const feed = () => card._drawnModel.connections['wp-upper-supply'].from;
-      check('no outlet choice on a return valve',outlet().parentElement.hidden);
+      check('no valve selector without a heat pump',outlet().parentElement.hidden);
       install(sample);
       change(editor.shadowRoot.querySelector('.component-select'),'valve');
       check('supply valve shows automatic top destination', !outlet().parentElement.hidden &&
@@ -445,6 +445,32 @@
       control('undo').click();
       check('outlet undo restores automatic routing', !config.layout.valve_upper && feed()==='valve.upper');
       control('redo').click();
+      const position = value => editor._mainForm.dispatchEvent(new CustomEvent('value-changed',
+        {detail:{value:{wp:{...config.wp,ventil_position:value}}}}));
+      const inlet = () => card._drawnModel.connections['wp-upper-return'].to;
+      position('ruecklauf');
+      check('switching to return preserves manual tank assignment and updates the label',
+        outlet().parentElement.textContent.includes('Oberer Ventileingang') && !outlet().parentElement.hidden &&
+        outlet().value==='buffer-tank' && inlet()==='valve.lower' && card._layoutResult.status==='applied');
+      mode('pipes'); selectPipe('wp-upper-supply');
+      check('supply branch cannot assign a return inlet',outlet().parentElement.hidden);
+      selectPipe('wp-upper-return');
+      check('upper return offers the inlet selector',!outlet().parentElement.hidden && outlet().value==='buffer-tank');
+      change(outlet(),'hot-tank');
+      selectPipe('wp-lower-return');
+      check('both return pipes use the chosen order',inlet()==='valve.upper' && !outlet().parentElement.hidden &&
+        card._drawnModel.connections['wp-lower-return'].to==='valve.lower' && outlet().value==='hot-tank');
+      control('undo').click();
+      check('undo restores the previous return order',inlet()==='valve.lower' && outlet().value==='buffer-tank');
+      control('redo').click();
+      check('redo restores the manual hot inlet',inlet()==='valve.upper' && outlet().value==='hot-tank');
+      change(outlet(),'auto');
+      check('automatic inlets avoid the return crossing', !config.layout.valve_upper && inlet()==='valve.lower' &&
+        !card._drawnModel.layoutRoutes['wp-lower-return'].crossings.length);
+      change(outlet(),'buffer-tank');
+      position('vorlauf');
+      check('switching back restores supply endpoints',outlet().parentElement.hidden &&
+        config.layout.valve_upper==='buffer-tank' && feed()==='valve.lower');
       install(config); mode('pipes'); selectPipe('wp-upper-supply');
       check('pipe mode offers the saved assignment after reload',!outlet().parentElement.hidden &&
         outlet().value==='buffer-tank' && feed()==='valve.lower');

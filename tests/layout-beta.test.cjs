@@ -463,11 +463,60 @@ test('outlet override preserves the charged tank, flow animation and valve indic
   }
 });
 
-test('outlet configuration is limited to split supply valves and accepted without component positions', () => {
+test('return inlets use the cheaper order beside the brine pump and respect a manual top connection', () => {
+  const cfg = withWp({ wp:{x:-300,y:150}, fm:{x:337,y:33},
+    'hot-tank':{x:317,y:263}, 'buffer-tank':{x:22,y:263} });
+  Object.assign(cfg.wp, {typ:'sole', quelle_ein:'sensor.ein', quelle_aus:'sensor.aus',
+    ventil:'binary_sensor.fm', betrieb:'binary_sensor.fm'});
+  for (const upper of ['auto','hot-tank','buffer-tank']) {
+    cfg.layout.valve_upper = upper;
+    const m = reloadLayout(cfg), hotTop = upper === 'hot-tank';
+    assert.equal(m.connections['wp-upper-return'].to, hotTop ? 'valve.upper' : 'valve.lower');
+    assert.equal(m.connections['wp-lower-return'].to, hotTop ? 'valve.lower' : 'valve.upper');
+    assert.equal(m.connections['wp-upper-return'].from, 'hot-tank.wp-return');
+    assert.equal(m.connections['wp-lower-return'].from, 'buffer-tank.lower-return');
+    assert.equal(m.connections['wp-valve-return'].from, 'valve.wp');
+    assert.equal(m.connections['wp-upper-supply'].from, 'wp.upper-supply');
+    if (!hotTop) assert.equal(m.layoutRoutes['wp-upper-return'].crossings.length, 0);
+    for (const invert of [true,false]) {
+      const {html} = render({...cfg, wp:{...cfg.wp,ventil_invertieren:invert}});
+      const flowing = id => html.includes('d="' + m.layoutRoutes[id].path + '" class="w3"');
+      assert.equal(flowing('wp-upper-return'), !invert);
+      assert.equal(flowing('wp-lower-return'), invert);
+      const {x,y} = m.layoutRoutes[invert ? 'wp-lower-return' : 'wp-upper-return'].points.at(-1);
+      assert.match(html, new RegExp('d="M'+(x-9)+' '+y+'H'+(x+9)+'L'+x+' [^"]+Z" fill="[^"]+" fill-opacity="0.9"'));
+    }
+  }
+  cfg.wp.wmz = 'sensor.wp';
+  cfg.layout.valve_upper = 'auto';
+  const metered = reloadLayout(cfg);
+  assert.deepEqual(plain(metered.connections['wp-upper-supply'].via), ['wp-meter-point']);
+});
+
+test('manual inlet assignment preserves pinned valve and tank-specific return waypoint', () => {
+  const cfg = withWp({ wp:{x:-300,y:150}, valve:{x:-127,y:310}, fm:{x:337,y:33},
+    'hot-tank':{x:317,y:263}, 'buffer-tank':{x:22,y:263} });
+  cfg.layout.routes = {version:1,connections:{'wp-upper-return':{
+    anchors:['hot-tank.wp-return','valve.upper'],constraints:[{kind:'point',x:200,y:412}]}}};
+  for (const upper of ['hot-tank','buffer-tank']) {
+    cfg.layout.valve_upper = upper;
+    const m = reloadLayout(cfg);
+    assert.deepEqual(plain(m.components.valve.origin),cfg.layout.components.valve);
+    assert.equal(m.connections['wp-upper-return'].to, upper === 'hot-tank' ? 'valve.upper' : 'valve.lower');
+    assert.ok(m.layoutRoutes['wp-upper-return'].points.some((b,i,ps) =>
+      i && b.y===412 && ps[i-1].y===412 && b.x<=200 && ps[i-1].x>=200));
+  }
+});
+
+test('upper connection is limited to two tanks with a valve and works without component positions', () => {
   const cfg = withSupplyValve({});
   cfg.layout.valve_upper = 'hot-tank';
   assert.equal(render(cfg).card._layoutResult.status, 'applied');
-  assert.equal(render({...cfg, wp:{leistung:'sensor.wp'}}).card._layoutResult.code, 'invalid-layout');
+  for (const upper of ['hot-tank','buffer-tank']) {
+    const m = reloadLayout({...cfg, wp:{leistung:'sensor.wp'}, layout:{version:2,valve_upper:upper}});
+    assert.equal(m.connections['wp-upper-return'].to, upper === 'hot-tank' ? 'valve.upper' : 'valve.lower');
+  }
+  assert.equal(render({...cfg, wp:undefined}).card._layoutResult.code, 'invalid-layout');
   assert.equal(render({...cfg, speicher:{typ:'schicht'}}).card._layoutResult.code, 'invalid-layout');
   cfg.layout.valve_upper = 'left';
   assert.equal(render(cfg).card._layoutResult.code, 'invalid-layout');
