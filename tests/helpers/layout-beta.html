@@ -297,7 +297,12 @@
       for (let i=0; i<6 && editor._zoom*100!==zoom; i++) control(zoom>100?'zoom-in':'zoom-out').click();
       const frame = paths().getElementById('c');
       frame.scrollLeft = 57; frame.scrollTop = 31;
-      mode('pipes'); selectPipe('fm-return');
+      const clean = () => !editor.shadowRoot.querySelector('[data-pipe-select]').value &&
+        !paths().querySelector('[data-pipe-point],[data-pipe-segment],[data-pipe-hit]:not([stroke="transparent"]),[data-layout-highlight]') &&
+        !!paths().querySelector('[data-pipe-hit]') && [...editor.shadowRoot.querySelectorAll('[data-pipe-action]')].every(b => b.disabled);
+      mode('pipes');
+      check('pipe mode starts with a clean drawing and active hit paths', clean());
+      selectPipe('fm-return');
       check('pipe mode exposes FM return and supply', [...editor.shadowRoot.querySelector('[data-pipe-select]').options].some(o => o.value === 'fm-return') && [...editor.shadowRoot.querySelector('[data-pipe-select]').options].some(o => o.value === 'fm-supply'));
       check('pipe hit paths stay in preview only', !!paths().querySelector('[data-pipe-hit]') && !card.shadowRoot.querySelector('[data-pipe-hit],[data-pipe-point],[data-pipe-segment]'));
       const initial = snapshot(), grip = () => paths().querySelector('[data-pipe-segment]');
@@ -329,6 +334,42 @@
       check('invalid waypoint never overwrites the last valid route',snapshot()===stable &&
         editor._layoutStatus.textContent.includes('fm-supply'),editor._layoutStatus.textContent);
       const both = snapshot(), saved = JSON.parse(JSON.stringify(config));
+      const down = node => node.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, composed:true, button:0, pointerId:41}));
+      const full = control('fullscreen'), dialog = editor.shadowRoot.querySelector('.layout-full');
+      const escape = () => full.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape', bubbles:true, cancelable:true, composed:true}));
+      const undoCount = editor._undo.length;
+      let changes = 0;
+      editor.addEventListener('config-changed', () => changes++);
+      down(paths().querySelector('svg'));
+      check('empty space clears all handles while remaining in pipe mode', clean() && editor._layoutMode==='pipes');
+      editor.hass = {...hass,states:{...hass.states,'sensor.fm_temp':{state:'42'}}};
+      check('live update does not reselect a pipe', clean());
+      const scroll = [frame.scrollLeft, frame.scrollTop];
+      full.click();
+      check('full screen uses the viewport and fits the drawing', dialog.open && dialog.clientWidth===innerWidth &&
+        dialog.clientHeight===innerHeight && editor._zoom===1 && frame.scrollHeight<=frame.clientHeight+1);
+      control('zoom-in').click();
+      check('zoom preserves deselection and keeps tools outside the drawing', clean() && frame.scrollWidth>frame.clientWidth &&
+        dialog.scrollWidth===dialog.clientWidth && dialog.scrollHeight===dialog.clientHeight);
+      down(paths().querySelector('[data-pipe-hit="fm-supply"]'));
+      check('the waypoint is available again in full screen', !!paths().querySelector('[data-pipe-point]') && snapshot()===both);
+      selectPipe('');
+      check('clearing via list preserves the saved routes', clean() && snapshot()===both);
+      selectPipe('fm-return');
+      const handle = grip();
+      down(handle);
+      escape();
+      check('first Escape cancels the active drag only', dialog.open && !editor._cancelLayoutDrag && snapshot()===both);
+      escape();
+      check('second Escape restores inline zoom, scroll and selection', !dialog.open && editor._zoom*100===zoom &&
+        frame.scrollLeft===scroll[0] && frame.scrollTop===scroll[1] && editor._pipeKey==='fm-return' && !!grip());
+      check('view changes do not emit config or record undo', changes===0 && snapshot()===both && editor._undo.length===undoCount);
+      full.click();
+      action('reset').click();
+      check('edit inside full screen updates the same HA draft', dialog.open && !routes()['fm-return'] && !!routes()['fm-supply']);
+      full.click();
+      control('undo').click();
+      check('inline undo restores full screen edit', !dialog.open && snapshot()===both);
       install(saved); mode('pipes'); selectPipe('fm-supply');
       check('both manual pipes survive reload', snapshot() === both && !!paths().querySelector('[data-pipe-point]'), snapshot());
       action('reset').click();

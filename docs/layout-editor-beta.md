@@ -52,11 +52,18 @@ wählt Warmwasser- und Pufferspeicher gemeinsam aus.
 - **Zoom** mit − und + zwischen 50 % und 300 %. Er skaliert nur die Zeichnung in der
   Vorschau; der Rahmen bleibt gleich groß, vergrößert wird gescrollt. Die Karte selbst
   bleibt unverändert.
+- **Vollbild** nutzt das Browserfenster für das Schema und die Werkzeuge. Die
+  Eigenschaften stehen rechts oder auf kleinen Bildschirmen unter dem Schema.
+  **Vollbild beenden** oder **Esc** stellt den vorherigen Zoom wieder her.
+  Während des Ziehens bricht **Esc** zuerst die Bewegung ab. Änderungen bleiben
+  im Entwurf und lassen sich im normalen HA-Dialog speichern oder verwerfen.
 
 ### Leitungen bearbeiten
 
-Unter **Bearbeiten** auf **Leitungen** wechseln. Die Vorschau zeigt die
-berechneten Rohrwege mit Griffen. Bei einem bisher unveränderten Schema kann
+Unter **Bearbeiten** auf **Leitungen** wechseln. Erst beim Auswählen einer
+Leitung erscheinen die Griffe. Ein Tipp auf eine freie Stelle oder **Keine
+Auswahl** in der Liste blendet die Markierungen aus. Gespeicherte Wegpunkte
+und Fixierungen bleiben erhalten. Bei einem bisher unveränderten Schema kann
 sich die Vorschau dadurch von der Standardzeichnung unterscheiden. Der Wechsel
 allein speichert nichts.
 
@@ -306,12 +313,17 @@ and the buffer tank together.
 - **Zoom** with − and + between 50 % and 300 %. It scales only the drawing in the
   preview; the frame keeps its size and scrolls when enlarged. The card itself is
   unchanged.
+- **Full screen** uses the browser window for the diagram and tools. Properties
+  appear on the right or below the diagram on small screens. **Exit full screen**
+  or **Esc** restores the previous zoom. During a drag, **Esc** cancels the drag
+  first. Changes stay in the draft until you save or cancel in the HA dialog.
 
 ### Editing pipes
 
-Set **Edit** to **Pipes**. The preview shows routed paths and handles. On an
-untouched card, this preview can differ from the standard drawing. Switching
-modes alone saves nothing.
+Set **Edit** to **Pipes** and select a pipe to show its handles. Tap empty
+space or choose **No selection** to hide the highlights. Saved waypoints and
+locked segments stay in place. On an untouched card, this preview can differ
+from the standard drawing. Switching modes alone saves nothing.
 
 ![Locked return segment between the fresh water module and the tank](images/ww-manual-en.png)
 

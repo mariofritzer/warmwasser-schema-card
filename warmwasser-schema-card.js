@@ -4133,6 +4133,14 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     if (!root) return;
     let style = root.querySelector('style[data-layout-zoom]');
     if (!style) { style = document.createElement('style'); style.dataset.layoutZoom = ''; root.appendChild(style); }
+    if (this._preview.closest('dialog[open]')) {
+      const size = this._zoom * 100;
+      style.textContent = `ha-card,#c{display:block;height:100%;box-sizing:border-box}
+        #c{display:flex;flex-direction:column;overflow:auto;overscroll-behavior:contain}
+        #c>:not(svg){display:none}
+        #c svg{flex:none;width:${size}%;height:${size}%;max-width:none;margin:auto;padding:12px}`;
+      return;
+    }
     if (this._zoom === 1) { style.textContent = ''; this._zoomFrame = null; return; }
     if (!this._zoomFrame && frame) this._zoomFrame = Math.round(frame.getBoundingClientRect().height);
     style.textContent = `#c{overflow:auto;${this._zoomFrame ? `height:${this._zoomFrame}px;` : ''}}` +
@@ -4270,6 +4278,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     return Object.keys(next).length > 1 ? next : null;
   }
   _pipeConstraints() {
+    if (!this._pipeKey) return [];
     const rules = this._config.layout?.routes?.connections?.[this._pipeKey]?.constraints;
     return Array.isArray(rules) ? rules : [];
   }
@@ -4327,8 +4336,10 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const keys = new Set(entries.map(e => e.key));
     if (layoutObject(saved)) for (const key of Object.keys(saved)) if (!keys.has(key)) entries.push({key});
     const result = this._preview._layoutResult;
-    if (!entries.some(e => e.key === this._pipeKey)) {
-      this._pipeKey = result?.detail?.route || entries[0]?.key;
+    // Empty string means explicitly deselected. Only preselect a broken
+    // connection for repair on initial entry, never the first valid pipe.
+    if (this._pipeKey !== '' && !entries.some(e => e.key === this._pipeKey)) {
+      this._pipeKey = result?.detail?.route || '';
       this._pipeIndex = this._pipePart = 0;
     }
     const fill = (selector, options, value) => {
@@ -4339,11 +4350,14 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     };
     const names = LAYOUT_LABELS[de ? 'de' : 'en'];
     const label = ref => names[ref.split('.')[0]] || ref;
-    fill('[data-pipe-select]',entries.map(({key,id}) => {
+    const options = entries.map(({key,id}) => {
       const edge = model?.connections[id];
       return [key,edge ? key+' · '+label(edge.from)+' → '+label(edge.to) : key];
-    }),this._pipeKey);
+    });
+    options.unshift(['', de ? 'Keine Auswahl' : 'No selection']);
+    fill('[data-pipe-select]', options, this._pipeKey);
     const entry = this._pipeEntry = entries.find(e => e.key === this._pipeKey);
+    host.toggleAttribute('data-empty', !entry);
     const rules = this._pipeConstraints();
     const parts = this._pipeParts = entry?.route ? this._pipeSegments(model,entry) : [];
     this._pipePart = Math.max(0,Math.min(this._pipePart || 0,parts.length-1));
@@ -4357,9 +4371,9 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const part = parts[this._pipePart];
     for (const action of ['add','lock','remove','reset']) {
       const button = host.querySelector('[data-pipe-action="'+action+'"]');
-      button.disabled = action==='reset' ? !saved || !Object.hasOwn(saved,this._pipeKey) :
+      button.disabled = !entry || (action==='reset' ? !saved || !Object.hasOwn(saved,this._pipeKey) :
         action==='remove' ? !entry?.route || !rules.length :
-        !part || part.index>=0 || rules.length>=MANUAL_ROUTE_LIMIT;
+        !part || part.index>=0 || rules.length>=MANUAL_ROUTE_LIMIT);
       if (action==='remove') button.textContent = rules[this._pipeIndex]?.kind==='segment'
         ? (de?'Fixierung lösen':'Unlock segment') : (de?'Wegpunkt entfernen':'Remove waypoint');
     }
@@ -4368,8 +4382,9 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
         de ? 'Keine gültige Rohrführung verfügbar.' : 'No valid pipe layout available.');
       return;
     }
-    this._layoutMessage(entry ? (de ? 'Leitung wählen und Griff ziehen. Dunkelblaue Griffe sind fixiert.' :
-      'Select a pipe and drag a handle. Dark blue handles are locked.') :
+    this._layoutMessage(entry ? (de ? 'Griff ziehen oder zum Abwählen auf eine freie Stelle tippen.' :
+      'Drag a handle or tap empty space to clear the selection.') :
+      entries.length ? (de ? 'Leitung im Schema oder in der Liste auswählen.' : 'Select a pipe in the diagram or list.') :
       (de?'Keine bearbeitbare Leitung.':'No editable pipe.'));
     this._pipeOverlay(entries);
   }
@@ -4435,6 +4450,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     return {layout:this._pipeLayout(rules),index};
   }
   _pipeAction(action) {
+    if (!this._pipeEntry) return;
     const rules = this._pipeConstraints().slice();
     if (action==='reset') return this._layoutSet(this._pipeLayout([]));
     if (action==='remove') {
@@ -4511,6 +4527,50 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     window.addEventListener('keydown',escape);
     try { preview.setPointerCapture(pointer); } catch (_) {} // Synthetic pointer events have no native capture.
   }
+  // Use the browser's top layer above the HA dialog. Move the same editor
+  // so switching views never copies config, commits a draft or resets history.
+  _layoutFullscreen(box, applyZoom) {
+    const dialog = box.querySelector('.layout-full'), slot = box.querySelector('.layout-slot');
+    const workspace = box.querySelector('.layout-workspace'), button = box.querySelector('[data-cmd=fullscreen]');
+    const history = box.querySelector('.layout-history'), de = this._layoutDe();
+    const label = () => {
+      button.textContent = dialog.open ? (de ? 'Vollbild beenden' : 'Exit full screen') : (de ? 'Vollbild' : 'Full screen');
+    };
+    label();
+    let inline;
+    const toggle = () => {
+      this._cancelLayoutDrag?.();
+      const frame = this._preview.shadowRoot?.getElementById('c');
+      if (!dialog.open) {
+        inline = { zoom:this._zoom, left:frame?.scrollLeft, top:frame?.scrollTop };
+        slot.style.height = slot.offsetHeight + 'px';
+        dialog.append(workspace);
+        workspace.querySelector('.layout-zoom').before(history);
+        this._zoom = 1;
+        dialog.showModal();
+      } else {
+        dialog.close();
+        slot.append(workspace);
+        slot.style.height = '';
+        this._resetButton.before(history);
+        this._zoom = inline.zoom;
+      }
+      label();
+      applyZoom();
+      if (frame) frame.scrollTo(dialog.open ? 0 : inline.left, dialog.open ? 0 : inline.top);
+      if (this._layoutMode === 'pipes') this._pipeControls();
+      button.focus({preventScroll:true});
+    };
+    button.addEventListener('click', toggle);
+    const escape = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (this._cancelLayoutDrag) this._cancelLayoutDrag();
+      else toggle();
+    };
+    dialog.addEventListener('cancel', escape);
+    dialog.addEventListener('keydown', e => { if (e.key === 'Escape') escape(e); });
+  }
   _layoutEditor(host) {
     const de = this._layoutDe();
     this._undo ||= []; this._redo ||= [];
@@ -4520,11 +4580,13 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       `<p>${de
         ? 'Bauteile ziehen oder mit Pfeilen verschieben. Strg/Cmd-Klick oder Kontrollkästchen wählen mehrere. Fixieren sperrt die Auswahl. Umschalt oder Feinschritt bewegt in einzelnen SVG-Einheiten. Im Modus „Leitungen“ lassen sich Rohrwege bearbeiten.'
         : 'Drag components or move them with the arrows. Ctrl/Cmd-click or checkboxes select several. Lock protects the selection. Shift or Fine movement uses single SVG units. Select Pipes to edit routes.'}</p>` +
+      `<div class="layout-slot"><div class="layout-workspace"><div class="layout-toolbar">` +
       `<div class="layout-zoom"><button type="button" data-cmd="zoom-out" aria-label="${de ? 'Verkleinern' : 'Zoom out'}">−</button>` +
       `<button type="button" data-cmd="zoom-reset" class="zoom-level" aria-label="${de ? 'Zoom zurücksetzen' : 'Reset zoom'}"></button>` +
-      `<button type="button" data-cmd="zoom-in" aria-label="${de ? 'Vergrößern' : 'Zoom in'}">+</button></div>` +
-      `<label class="pipe-mode">${de?'Bearbeiten':'Edit'} <select data-layout-mode><option value="devices">${de?'Bauteile':'Devices'}</option><option value="pipes">${de?'Leitungen':'Pipes'}</option></select></label>` +
-      `<div class="preview"></div><div data-pipe-controls hidden>` +
+      `<button type="button" data-cmd="zoom-in" aria-label="${de ? 'Vergrößern' : 'Zoom in'}">+</button>` +
+      `<button type="button" data-cmd="fullscreen" aria-haspopup="dialog"></button></div>` +
+      `<label class="pipe-mode">${de?'Bearbeiten':'Edit'} <select data-layout-mode><option value="devices">${de?'Bauteile':'Devices'}</option><option value="pipes">${de?'Leitungen':'Pipes'}</option></select></label></div>` +
+      `<div class="preview"></div><div class="layout-options"><div data-pipe-controls hidden>` +
       `<label>${de?'Leitung':'Pipe'} <select data-pipe-select></select></label>` +
       `<label>${de?'Gerade':'Run'} <select data-pipe-run></select></label>` +
       `<div><button type="button" data-pipe-action="add">${de?'Wegpunkt setzen':'Add waypoint'}</button>` +
@@ -4538,7 +4600,8 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       `<button type="button" data-cmd="lock"></button><div class="layout-ports"></div><div class="layout-status" role="status" aria-live="polite"></div>` +
       `<div class="layout-buttons"><button type="button" data-cmd="left" aria-label="${de ? 'Nach links' : 'Move left'}">←</button><button type="button" data-cmd="right" aria-label="${de ? 'Nach rechts' : 'Move right'}">→</button>` +
       `<button type="button" data-cmd="up" aria-label="${de ? 'Nach oben' : 'Move up'}">↑</button><button type="button" data-cmd="down" aria-label="${de ? 'Nach unten' : 'Move down'}">↓</button>` +
-      `<button type="button" data-cmd="undo">${de ? 'Rückgängig' : 'Undo'}</button><button type="button" data-cmd="redo">${de ? 'Wiederholen' : 'Redo'}</button><button type="button" data-cmd="reset">${de ? 'Zurücksetzen' : 'Reset'}</button></div>`;
+      `<div class="layout-history"><button type="button" data-cmd="undo">${de ? 'Rückgängig' : 'Undo'}</button><button type="button" data-cmd="redo">${de ? 'Wiederholen' : 'Redo'}</button></div><button type="button" data-cmd="reset">${de ? 'Zurücksetzen' : 'Reset'}</button></div></div></div></div>` +
+      `<dialog class="layout-full" aria-label="${de ? 'Anlagenbild bearbeiten' : 'Edit diagram'}"></dialog>`;
     host.appendChild(box);
     const tag = String(this._config.type || 'custom:warmwasser-schema-card').replace(/^custom:/, '');
     this._preview = document.createElement(customElements.get(tag) ? tag : 'warmwasser-schema-card');
@@ -4550,6 +4613,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     mode.addEventListener('change', () => {
       this._cancelLayoutDrag?.();
       this._layoutMode = mode.value;
+      this._pipeKey = undefined;
       this._layoutPreviewKey = null;
       this._layoutPreview();
     });
@@ -4597,6 +4661,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       box.querySelector('[data-cmd="zoom-in"]').disabled = this._zoom >= zooms.at(-1);
     };
     applyZoom();
+    this._layoutFullscreen(box, applyZoom);
     box.addEventListener('click', (ev) => {
       const cmd = ev.target.closest?.('button')?.dataset.cmd;
       if (!cmd) return;
@@ -4631,7 +4696,12 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       }
     });
     let dragging = false;
-    this._preview.addEventListener('pointermove', (ev) => { if (!dragging) this._preview.style.cursor = this._layoutHit(ev) ? 'grab' : ''; });
+    // Pipe hits and handles consume pointerdown before it reaches the background.
+    box.querySelector('.preview').addEventListener('pointerdown', ev => {
+      if (this._layoutMode === 'pipes' && this._pipeKey && !this._cancelLayoutDrag && ev.button === 0)
+        this._pipeSelect('');
+    });
+    this._preview.addEventListener('pointermove', (ev) => { if (!dragging) this._preview.style.cursor = this._layoutMode !== 'pipes' && this._layoutHit(ev) ? 'grab' : ''; });
     this._preview.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0 || dragging || this._layoutMode === 'pipes') return;
       const hit = this._layoutHit(ev);
@@ -4774,6 +4844,48 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       .layout-status{margin:8px 0;min-height:1.4em}
       .preview{user-select:none}.preview>*{display:block;min-width:0}
       .layout-zoom{display:flex;gap:6px;justify-content:flex-end;margin-bottom:6px}.layout-zoom button{padding:4px 10px;min-width:36px}
+      .layout-history{display:flex;flex-wrap:wrap;gap:6px}
+      .layout-toolbar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+      .layout-toolbar .pipe-mode{order:-2;margin:0}
+      .layout-toolbar .layout-zoom{margin:0;align-items:center;flex-wrap:wrap}
+      [data-cmd=fullscreen]::before{content:'⛶';margin-inline-end:6px}
+      .layout-full{position:fixed;inset:0;box-sizing:border-box;width:100%;height:100%;height:100dvh;
+        max-width:none;max-height:none;padding:0;margin:0;border:0;color:var(--primary-text-color);
+        background:var(--primary-background-color,var(--card-background-color,#fff));font:inherit;overscroll-behavior:contain}
+      .layout-full::backdrop{background:var(--primary-background-color,#181818)}
+      .layout-full .layout-workspace{display:grid;height:100%;grid-template-columns:minmax(0,1fr) 310px;
+        grid-template-rows:auto minmax(0,1fr);grid-template-areas:"tools tools" "schema options"}
+      .layout-full .layout-toolbar{grid-area:tools;gap:10px;padding:10px 16px;margin:0;border-bottom:1px solid var(--divider-color,#ccc)}
+      .layout-full .layout-history{order:-1}
+      .layout-full .preview{grid-area:schema;min-height:0;padding:12px}
+      .layout-full .preview>*{height:100%}
+      .layout-full .layout-options{grid-area:options;overflow:auto;overscroll-behavior:contain;padding:16px;
+        background:var(--card-background-color,#fff);border-inline-start:1px solid var(--divider-color,#ccc)}
+      .layout-full .layout-options>label,.layout-full .layout-selection,.layout-full .layout-ports{display:grid;gap:8px;margin:0 0 16px}
+      .layout-full .layout-options>label:has(input){display:block}
+      .layout-full .layout-ports label,.layout-full [data-pipe-controls] label{display:grid;grid-template-columns:minmax(0,1fr);gap:5px}
+      .layout-full .layout-selection label{white-space:normal}
+      .layout-full [data-pipe-controls]{margin-top:0;gap:14px}
+      .layout-full [data-pipe-controls][data-empty]>:not(:first-child){display:none}
+      .layout-full [data-cmd=lock]{margin:0 0 12px}
+      .layout-full .layout-status{font-size:14px;line-height:1.45;color:var(--secondary-text-color);margin:14px 0}
+      .layout-full [data-cmd=reset]{margin-inline-start:auto}
+      .layout-full .layout-buttons{gap:4px}
+      .layout-full .layout-buttons button{padding:6px 9px}
+      .layout-full [data-cmd=fullscreen]{border-color:var(--primary-color,#0398d4)}
+      @media(max-width:760px){
+        .layout-full .layout-workspace{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) 32%;
+          grid-template-areas:"tools" "schema" "options"}
+        .layout-full .layout-toolbar{padding:6px;gap:5px}
+        .layout-full .layout-options{border-inline-start:none;border-top:1px solid var(--divider-color,#ccc);padding:10px}
+        .layout-full .layout-selection{display:flex}
+        .layout-full .preview{padding:4px}
+        .layout-full .layout-zoom{flex:1 0 100%;justify-content:flex-start}
+        .layout-full [data-cmd=fullscreen]{margin-inline-start:auto}
+        .layout-full .layout-history button{padding:5px}
+        .layout-full .pipe-mode{font-size:0;gap:0}
+        .layout-full .pipe-mode select{font-size:16px}
+      }
     </style><div id="w"></div>`;
     const w = root.getElementById('w');
     this._preview = null; this._layoutPreviewKey = null; this._layoutStatus = null;
