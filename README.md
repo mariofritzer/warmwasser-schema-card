@@ -194,7 +194,10 @@ universal hydraulic rule. The model describes the diagram, not a plumbing design
 ## Layout editor (beta)
 
 The per-card `layout_editor_beta: true` option enables the experimental visual
-editor. It currently arranges tanks, an external fresh-water module, a heat pump
+editor. Use Ctrl/Cmd-click or checkboxes to select devices, move them together
+and lock their positions. Guides show snap alignment and red outlines mark
+conflicts. Hold Shift or enable fine movement for single-unit adjustments.
+The editor arranges tanks, an external fresh-water module, a heat pump
 and valve, brine/water source, additional heat, and solar collector. Move classic
 heating circuits or the flexible distributor as a group. The hydraulic separator
 can be moved separately. See the

@@ -21,19 +21,37 @@ unverändert gezeichnet.
 
 Im Karteneditor erscheint oben **Anlagenbild anordnen (Beta)**:
 
-- Bauteile in der Vorschau mit der Maus ziehen oder auswählen und mit den Pfeilen
-  verschieben, jeweils im 5er-Raster. Ungültige Zwischenpositionen werden beim Ziehen
-  übersprungen; das Bauteil bleibt an der letzten gültigen Position.
-- Rückgängig, Wiederholen und Zurücksetzen.
+Wähle ein Gerät in der Vorschau oder in der Liste aus. Mit **Strg-Klick**
+(macOS **Cmd-Klick**) nimmst du weitere Geräte auf oder entfernst sie. Die
+Kontrollkästchen funktionieren auch per Touch und Tastatur. „Beide Speicher“
+wählt Warmwasser- und Pufferspeicher gemeinsam aus.
+
+- Ziehe ein ausgewähltes Gerät, um die ganze Auswahl um denselben Abstand zu
+  verschieben. Die Pfeile bewegen sie um fünf SVG-Einheiten. **Umschalt**
+  beim Ziehen oder **Feinschritt** schaltet Raster und Magnetismus aus.
+  Mit Feinschritt bewegen die Pfeile um eine Einheit.
+- Kanten, Mittellinien und passende Anschlussachsen rasten beim Ziehen ein.
+  Hilfslinien zeigen die aktive Ausrichtung. Die Abstände beziehen sich auf
+  das SVG im Schema, auch bei Zoom. Das Ausrichten verbindet keine Rohre.
+- Bei einer Kollision zeigt der Editor das gewünschte Ziel und den Konflikt
+  in Rot. Der Hinweis unterscheidet Überlappungen, fehlende Rohrwege und
+  Sperren. Die letzte gültige Zeichnung bleibt sichtbar. Lässt du los, wird
+  die letzte gültige Änderung übernommen. **Escape** oder ein abgebrochener
+  Zeigerkontakt verwirft den gesamten Zug.
+- **Fixieren** sichert die sichtbaren Positionen der Auswahl. Enthält sie
+  ein fixiertes Gerät, bleibt die ganze Auswahl stehen. Ein manuell platziertes
+  Ventil ist weiterhin verschiebbar, bis du es fixierst. Wähle zum **Entsperren**
+  nur fixierte Geräte aus. Bei einer gemischten Auswahl fixiert die Schaltfläche
+  alle ausgewählten Geräte.
+- **Rückgängig** und **Wiederholen** behandeln eine Gruppenbewegung als einen
+  Schritt. Auch Sperren lassen sich rückgängig machen. **Zurücksetzen** entfernt
+  das gesamte Layout einschließlich Anschlussvorgaben und Sperren.
 - **Anschlüsse:** Für das gewählte Bauteil Auto, Links oder Rechts; bei den Speichern
   getrennt für Frischwasser- und Wärmepumpen-Anschlüsse. Auto zeigt die berechnete
   Seite. Eine Seite ohne gültigen Rohrweg wird abgelehnt.
 - **Zoom** mit − und + zwischen 50 % und 300 %. Er skaliert nur die Zeichnung in der
   Vorschau; der Rahmen bleibt gleich groß, vergrößert wird gescrollt. Die Karte selbst
   bleibt unverändert.
-- Wird eine Position abgelehnt, nennt der Editor den Grund, bei Überlappungen die
-  betroffenen Teile (z. B. „Fühlerplatte am Pufferspeicher überlappt
-  Umschaltventil“).
 
 ### Format
 
@@ -43,15 +61,21 @@ Koordinaten in SVG-Einheiten:
 ```yaml
 layout:
   version: 2
-  components:              # absolute Ursprünge; nur Abweichungen von der Standardposition
+  components:              # absolute Ursprünge; auch fixierte Standardpositionen
     fm: { x: 380, y: 74 }
     buffer-tank: { x: 222, y: 203 }
     additional-heat: { x: -200, y: 20 }
     solar-collector: { x: -420, y: 40 }
+  locked: [fm]             # optional, echte Komponenten-IDs
   ports:                   # optional; fehlende Einträge = auto
     fm.supply: { mode: manual, side: left }
 ```
 
+- **Sperren:** `locked` enthält eindeutige Geräte-IDs. „Beide Speicher“ wird als
+  `hot-tank` und `buffer-tank` gespeichert. Gib zu jeder Sperre die sichtbare
+  Position in `components` an. So bleiben auch automatisch platzierte Geräte
+  beim Verschieben anderer Geräte stehen. V2 ohne `locked` bleibt gültig.
+  Auswahl, Zoom, Feinschritt und Hilfslinien werden nicht gespeichert.
 - **Komponenten:** optional `fm`, `hot-tank` und `buffer-tank` (getrennte Speicher) bzw. `tank`,
   bei einer Wärmepumpe zusätzlich `wp` und `valve` (Umschaltventil), bei einer Sole-
   oder Wasser-Wärmepumpe auch `heat-source` (Wärmequelle: Erdsonde bzw. Brunnen),
@@ -130,6 +154,8 @@ manuell fixierten Bauteilen sind weiterhin Umwege möglich. Kann die Karte eine
 gespeicherte Anordnung nicht zeichnen, zeigt sie die Standardansicht mit einem
 kurzen Hinweis. Die gespeicherten Werte bleiben erhalten.
 
+[Bilder, Messwerte und Testablauf](layout-editor-performance.md)
+
 ### Lokal testen
 
 `node --test tests/layout-matrix.test.cjs` prüft 270 Verschiebungen bei 35 und
@@ -147,7 +173,8 @@ Repository mit `python3 -m http.server 8000` ausliefern und
 Home-Assistant-Daten; Knöpfe laden Varianten mit Luft-, Sole- oder Wasser-Wärmepumpe
 oder Heizstäben. Parameter: `?selftest=1` (automatische Zeigerprüfungen), `?wp=1`
 (Luft), `?wp=sole`, `?wp=wasser`, `?hs=1`,
-`?demo=<Layout-JSON>`, `?select=<Bauteil>`, `?zoom=<Schritte>`.
+`?demo=<Layout-JSON>`, `?select=<Bauteil>`, `?zoom=<Schritte>`. Mit `?selftest=1&testZoom=300` läuft der Interaktionstest
+bei 300 % (auch 50 und 100 möglich).
 
 ## English
 
@@ -167,18 +194,34 @@ Without this option a saved `layout` is ignored and the card is drawn unchanged.
 
 The card editor shows **Arrange diagram (beta)** at the top:
 
-- Drag components in the preview with the mouse, or select them and use the arrows,
-  on a 5-unit grid. Invalid intermediate positions are skipped while dragging; the
-  component stays at its last valid position.
-- Undo, redo and reset.
+Select a device in the preview or the component list. **Ctrl-click**
+(**Cmd-click** on macOS) adds or removes a device. You can also use the
+checkboxes with touch or a keyboard. “Both tanks” selects the hot-water tank
+and the buffer tank together.
+
+- Drag a selected device to move the entire selection by the same amount.
+  The arrows move it by five SVG units. Hold **Shift** during a drag or enable
+  **Fine movement** to disable the grid and snapping. In fine mode the arrows
+  move by one unit.
+- Edges, centres and compatible port axes snap into alignment. Guides show
+  the active alignment. Distances use diagram SVG units at every zoom level.
+  Alignment creates no pipe connections.
+- For a collision the editor outlines the target and the conflict in red.
+  The message distinguishes overlaps, blocked pipe routes and locked devices.
+  The last valid drawing remains visible. Releasing commits the last valid
+  change. **Escape** or a cancelled pointer gesture discards the entire drag.
+- **Lock** saves the visible positions. A single locked device blocks movement
+  of the entire selection. A manually positioned valve remains movable until
+  you lock it. To **Unlock**, select only locked devices. With a mixed selection
+  the button locks all selected devices.
+- **Undo** and **Redo** treat a group movement as one step and also work for
+  locks. **Reset** clears the layout, including manual port sides and locks.
 - **Ports:** Auto, Left or Right for the selected component; for the tanks separately
   for fresh water and heat pump ports. Auto shows the resolved side. A side without a
   valid pipe route is rejected.
 - **Zoom** with − and + between 50 % and 300 %. It scales only the drawing in the
   preview; the frame keeps its size and scrolls when enlarged. The card itself is
   unchanged.
-- When a position is rejected, the editor names the reason, for overlaps the parts
-  involved (e.g. "Sensor plate of the buffer tank overlaps the diverter valve").
 
 ### Format
 
@@ -188,15 +231,21 @@ in SVG units:
 ```yaml
 layout:
   version: 2
-  components:              # absolute origins; only deviations from the default position
+  components:              # absolute origins; including locked default positions
     fm: { x: 380, y: 74 }
     buffer-tank: { x: 222, y: 203 }
     additional-heat: { x: -200, y: 20 }
     solar-collector: { x: -420, y: 40 }
+  locked: [fm]             # optional, actual component IDs
   ports:                   # optional; missing entries = auto
     fm.supply: { mode: manual, side: left }
 ```
 
+- **Locks:** `locked` lists unique device IDs. “Both tanks” is stored as
+  `hot-tank` and `buffer-tank`. Include the visible position of each locked
+  device in `components` so automatically placed devices stay put when you
+  move another device. V2 without `locked` remains valid. Selection, zoom,
+  fine mode and guides are temporary.
 - **Components:** optional `fm`, `hot-tank` and `buffer-tank` (separate tanks) or `tank`, and
   with a heat pump also `wp` and `valve` (diverter valve), and with a brine or water
   heat pump also `heat-source` (ground probe or well). "Both tanks" in the editor
@@ -265,6 +314,8 @@ detour. The search is bounded. High splits and pinned components can still lead
 to long routes. If a saved arrangement cannot be drawn, the card shows the
 standard diagram with a short notice and keeps the saved values.
 
+[Screenshots and benchmark results](layout-editor-performance.md)
+
 ### Local test
 
 `node --test tests/layout-matrix.test.cjs` requires all 270 reference moves at
@@ -282,4 +333,5 @@ Serve the repository with `python3 -m http.server 8000` and open
 Assistant data; buttons load variants with an air, brine or water heat pump or heaters.
 Parameters: `?selftest=1` (automated pointer checks), `?wp=1` (air), `?wp=sole`,
 `?wp=wasser`, `?hs=1`, `?demo=<layout JSON>`,
-`?select=<component>`, `?zoom=<steps>`.
+`?select=<component>`, `?zoom=<steps>`. Use `?selftest=1&testZoom=300` to run the interaction
+checks at 300% (also supports 50 and 100).

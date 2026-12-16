@@ -8,6 +8,7 @@
       --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b; --divider-color: #444;
       --card-background-color: #232323; --secondary-background-color: #2a2d33; --primary-color: #03a9f4; }
     main { display: grid; grid-template-columns: minmax(320px, 520px) minmax(320px, 520px); gap: 16px; align-items: start; }
+    @media (max-width: 720px) { main { grid-template-columns: minmax(0, 1fr); } }
     pre { white-space: pre-wrap; font-size: 12px; background: #111; padding: 8px; border-radius: 8px; }
   </style>
 </head>
@@ -56,17 +57,221 @@
     document.getElementById('wp-meter').onclick = () => install(base('getrennt', { wp: { leistung: 'sensor.wp', wmz: 'sensor.wp' } }));
     install(base('getrennt', { ...(new URLSearchParams(location.search).has('wp') ? (['sole', 'wasser'].includes(new URLSearchParams(location.search).get('wp')) ? source(new URLSearchParams(location.search).get('wp')) : { wp: { leistung: 'sensor.wp' } }) : {}), ...(new URLSearchParams(location.search).has('hs') ? { heizstab_oben: { leistung: 'sensor.hs' }, heizstab_unten: { leistung: 'sensor.hs2' } } : {}), ...(new URLSearchParams(location.search).has('demo') ? { layout: JSON.parse(new URLSearchParams(location.search).get('demo') || '{"version":2,"components":{"fm":{"x":380,"y":74},"buffer-tank":{"x":222,"y":203}}}') } : {}) }));
 
-    // Synthetic mouse drag in SVG units, relative to the component's centre.
+    // Existing routing checks use Shift for exact destinations independent of magnets.
     async function drag(id, dx, dy) {
       const preview = editor._preview, svg = preview.shadowRoot.querySelector('svg'), m = svg.getScreenCTM();
       const b = preview._drawnModel.components[id];
       const sx = b.origin.x + b.bounds.width / 2, sy = b.origin.y + b.bounds.height / 2;
       const at = (x, y) => new DOMPoint(x, y).matrixTransform(m);
-      const fire = (type, p) => preview.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerId: 7, button: 0, isPrimary: true, clientX: p.x, clientY: p.y }));
+      const fire = (type, p) => preview.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerId: 7, shiftKey: true, button: 0, isPrimary: true, clientX: p.x, clientY: p.y }));
       fire('pointerdown', at(sx, sy));
       for (let i = 1; i <= 10; i++) { fire('pointermove', at(sx + dx * i / 10, sy + dy * i / 10)); await new Promise((r) => setTimeout(r, 30)); }
       fire('pointerup', at(sx + dx, sy + dy));
       await new Promise((r) => setTimeout(r, 30));
+    }
+    // Synthetic input uses the actual screen transform, including the scroll offsets.
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    function pointer(id, modifiers = {}) {
+      const p = editor._preview, m = p.shadowRoot.querySelector('svg').getScreenCTM();
+      const b = p._drawnModel.components[id];
+      const x = b.origin.x + b.bounds.x + b.bounds.width / 2;
+      const y = b.origin.y + b.bounds.y + b.bounds.height / 2;
+      return (type, dx = 0, dy = 0, options = {}) => {
+        const pt = new DOMPoint(x + dx, y + dy).matrixTransform(m);
+        p.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerId: 8,
+          isPrimary: true, button: 0, clientX: pt.x, clientY: pt.y, ...modifiers, ...options }));
+      };
+    }
+    function choose(id) {
+      editor._componentSelect.value = id;
+      editor._componentSelect.dispatchEvent(new Event('change'));
+    }
+    async function interactionTests(check) {
+      const zoom = Number(new URLSearchParams(location.search).get('testZoom') || 100);
+      const control = cmd => editor.shadowRoot.querySelector('[data-cmd="' + cmd + '"]');
+      const toggle = id => editor.shadowRoot.querySelector('[data-layout-select="' + id + '"]').click();
+      const overlay = name => editor._preview.shadowRoot.querySelector('[data-layout-' + name + ']');
+      const clean = () => !overlay('invalid') && !overlay('guides');
+      const origin = id => editor._preview._drawnModel.components[id].origin;
+      let changes;
+      function start(cfg = base('getrennt')) {
+        install(cfg);
+        changes = 0;
+        editor.addEventListener('config-changed', () => changes++);
+        const cmd = zoom > 100 ? 'zoom-in' : 'zoom-out';
+        for (let i = 0; i < 6 && editor._zoom * 100 !== zoom; i++) control(cmd).click();
+        const frame = editor._preview.shadowRoot.getElementById('c');
+        frame.scrollLeft = 57;
+        frame.scrollTop = 31;
+      }
+      start();
+      check('requested interaction zoom ' + zoom, editor._zoom * 100 === zoom);
+      choose('tanks');
+      toggle('fm');
+      let send = pointer('fm', { shiftKey: true });
+      send('pointerdown'); send('pointermove', 28, 30); send('pointerup', 33, 30);
+      const moved = config.layout?.components;
+      check('one group delta including the final pointerup', changes === 1 && editor._undo.length === 1 &&
+        moved?.fm?.x === 373 && moved?.['hot-tank']?.x === 105 && moved?.['buffer-tank']?.y === 233, JSON.stringify(moved));
+      control('undo').click();
+      check('single undo restores the entire selection', !config.layout && changes === 2);
+      control('redo').click();
+      check('single redo restores the entire selection', config.layout?.components?.fm?.x === 373 && changes === 3);
+      control('reset').click();
+      check('reset clears the group', !config.layout);
+      start();
+      choose('hot-tank');
+      pointer('fm', { ctrlKey: true })('pointerdown');
+      check('Ctrl adds a member', overlay('highlight')?.querySelectorAll('rect').length === 2);
+      pointer('fm', { metaKey: true })('pointerdown');
+      check('Cmd removes a member', overlay('highlight')?.querySelectorAll('rect').length === 1 && !changes);
+      start();
+      choose('fm');
+      editor.shadowRoot.querySelector('[data-layout-fine]').click();
+      control('right').click();
+      check('one unit without a keyboard', origin('fm').x === 341 && changes === 1);
+      control('lock').click();
+      const locked = JSON.stringify(config.layout);
+      toggle('hot-tank');
+      control('right').click();
+      send = pointer('fm');
+      send('pointerdown'); send('pointermove', 60, 0); send('pointerup', 60, 0);
+      check('locked mixed selection blocks drag and arrow', changes === 2 &&
+        JSON.stringify(config.layout) === locked && /fixiert|gesperrt/i.test(editor._layoutStatus.textContent));
+      start(config);
+      choose('fm');
+      check('lock survives reload', config.layout.locked.includes('fm') && control('lock').getAttribute('aria-pressed') === 'true');
+      control('lock').click();
+      check('unlock preserves the position', !config.layout?.locked && origin('fm').x === 341);
+      control('undo').click();
+      check('lock state in history', config.layout?.locked?.includes('fm'));
+      control('reset').click();
+      check('reset also clears locks', !config.layout);
+      start(base('getrennt', source('sole')));
+      choose('wp');
+      toggle('heat-source');
+      const sx = origin('heat-source').x;
+      send = pointer('wp', { shiftKey: true });
+      send('pointerdown'); send('pointermove', 120, 120); await nextFrame();
+      send('pointerup', 120, 120);
+      check('automatic source moves exactly once', changes === 1 && origin('wp').x === 450 && origin('heat-source').x === sx + 120);
+      start(base('getrennt', { wp: { leistung: 'sensor.wp' },
+        layout: { version: 2, components: { wp: { x: 450, y: 270 } } } }));
+      choose('wp');
+      control('lock').click();
+      const ports = editor._portControls.querySelector('select');
+      ports.value = 'right'; ports.dispatchEvent(new Event('change'));
+      check('port edit preserves lock', config.layout?.ports?.['wp.return']?.side === 'right' &&
+        config.layout?.locked?.includes('wp') && origin('wp').x === 450, JSON.stringify(config.layout));
+      start(config);
+      check('stored ports and locks reload together', card._layoutResult?.status === 'applied' &&
+        origin('wp').x === 450 && config.layout?.locked?.includes('wp') && config.layout?.ports?.['wp.return']?.side === 'right');
+      start();
+      for (const cancel of ['Escape', 'pointercancel', 'lostpointercapture']) {
+        send = pointer('fm');
+        send('pointerdown'); send('pointermove', 50, 0); await nextFrame();
+        if (cancel === 'Escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: cancel }));
+        else send(cancel);
+        send('pointerup', 50, 0);
+        check(cancel + ' restores original state', !changes && !config.layout && !editor._undo.length && origin('fm').x === 340 && clean());
+      }
+      send = pointer('fm', { shiftKey: true });
+      send('pointerdown'); send('pointermove', -100, -20); await nextFrame();
+      send('pointermove', -100, -20); await nextFrame();
+      check('blocked pipe has a distinct warning', !!overlay('invalid') && /Rohr/.test(editor._layoutStatus.textContent), editor._layoutStatus.textContent);
+      send('pointerup', -100, -20);
+      check('invalid only has no history', !editor._undo.length && !changes && clean());
+      send = pointer('fm', { shiftKey: true });
+      send('pointerdown'); send('pointermove', 37, 1); await nextFrame();
+      check('Shift suppresses guides and the grid', !overlay('guides') && origin('fm').x === 377 && origin('fm').y === 15);
+      send('pointermove', -260, 0); await nextFrame();
+      check('collision leaves last good drawing visible', !!overlay('invalid') && origin('fm').x === 377 &&
+        /überlapp/.test(editor._layoutStatus.textContent), editor._layoutStatus.textContent);
+      send('pointerup', -260, 0);
+      check('invalid drop commits only last valid state', origin('fm').x === 377 && changes === 1 && editor._undo.length === 1 && clean());
+      start();
+      send = pointer('fm');
+      send('pointerdown'); send('pointermove', 40, 1); await nextFrame();
+      check('alignment at current zoom and scroll', !!overlay('guides') && origin('fm').y === 14);
+      const updated = structuredClone(hass);
+      updated.states['sensor.fm_temp'].state = '51.9';
+      editor.hass = updated;
+      check('sensor refresh keeps guides and position', !!overlay('guides') && origin('fm').y === 14 &&
+        /51[.,]9/.test(editor._preview.shadowRoot.textContent));
+      send('pointermove', 45, 2); send('pointermove', 50, 1); send('pointerup', 55, 1);
+      check('rapid movements coalesce and clean up', changes === 1 && clean() && origin('fm').x === 395);
+      start();
+      choose('buffer-tank');
+      toggle('fm');
+      send = pointer('fm', { shiftKey: true });
+      send('pointerdown'); send('pointermove', -260, 0); await nextFrame();
+      check('one collision rejects the whole group', origin('buffer-tank').x === 72 &&
+        origin('fm').x === 340 && overlay('invalid')?.querySelectorAll('rect').length >= 3);
+      send('pointerup', -260, 0);
+      check('failed group has no partial commit', !changes && !config.layout && clean());
+      for (const [kind, dy, axis] of [['centre', 135, 194], ['bottom edge', 270, 374], ['supply axis', 0, 46]]) {
+        start(base('schicht'));
+        const scale = editor._preview.shadowRoot.querySelector('svg').getScreenCTM().d;
+        send = pointer('fm');
+        send('pointerdown'); send('pointermove', 40, dy + 0.5); await nextFrame();
+        const linesAt = y => [...(overlay('guides')?.querySelectorAll('line') || [])].some(line =>
+          Number(line.getAttribute('y1')) === y && Number(line.getAttribute('y2')) === y);
+        check('snap ' + kind, origin('fm').y === dy + 14 && linesAt(axis), overlay('guides')?.outerHTML);
+        send('pointermove', 40, dy - 0.5); await nextFrame();
+        check('stable ' + kind, linesAt(axis));
+        if (kind === 'bottom edge') {
+          send('pointermove', 40, dy + 9 / scale); await nextFrame();
+          check('9 screen pixels keep the same edge even near a competing centre', linesAt(axis) && origin('fm').y === 284);
+          send('pointermove', 40, dy - 13 / scale); await nextFrame();
+          check('13 screen pixels release it', !linesAt(axis));
+          send('pointermove', 40, dy - 9 / scale); await nextFrame();
+          check('9 pixels do not attract a new snap', !linesAt(axis));
+          send('pointermove', 40, dy - 5 / scale); await nextFrame();
+          check('5 pixels restore alignment', linesAt(axis));
+        }
+        send('pointercancel');
+      }
+      start();
+      let actions = 0;
+      editor._preview.addEventListener('hass-more-info', () => actions++);
+      editor._preview.hass = { ...hass, callService: () => actions++ };
+      const interactive = editor._preview.shadowRoot.querySelector('[data-more],[data-act]');
+      interactive?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+      check('preview cannot open HA dialogs or switch devices', !!interactive && !actions);
+      start(base('schicht', { ...source('sole'), heizstab_oben: { leistung: 'sensor.hs' }, heizstab_unten: { leistung: 'sensor.hs' } }));
+      choose('valve');
+      editor.shadowRoot.querySelector('[data-layout-fine]').click();
+      control('down').click();
+      const y = origin('valve').y;
+      control('lock').click(); control('down').click();
+      check('manually placed valve locks exactly', y === 262.5 && origin('valve').y === y &&
+        config.layout?.locked?.includes('valve') && changes === 2, JSON.stringify(config.layout));
+      control('lock').click(); control('down').click();
+      check('unlocked valve moves again', origin('valve').y === y + 1 && changes === 4);
+      start();
+      send = pointer('fm');
+      send('pointerdown'); send('pointermove', 42, 0); await nextFrame();
+      check('SVG gap and port alignment', /178 SVG/.test(overlay('guides')?.textContent));
+      send('pointermove', 40, 0, { shiftKey: true }); await nextFrame();
+      check('Shift clears guides even without movement', clean());
+      send('pointermove', 40, 0); await nextFrame();
+      check('guides resume on Shift release', !!overlay('guides'));
+      send('pointercancel');
+      start();
+      send = pointer('fm', { shiftKey: true });
+      send('pointerdown'); send('pointermove', 40, 0); await nextFrame();
+      send('pointermove', -250, 0); await nextFrame();
+      send('pointermove', 40, 0); await nextFrame();
+      check('return to last good target clears error', clean() && !/überlapp/i.test(editor._layoutStatus.textContent));
+      send('pointercancel');
+      start();
+      send = pointer('fm', { shiftKey: true });
+      send('pointerdown'); send('pointermove', 40, 0); await nextFrame();
+      editor.setConfig(base('hygiene', { fm: undefined }));
+      send('pointerup', 40, 0);
+      check('external topology change discards draft', !changes && !editor._undo.length &&
+        !editor._preview._drawnModel.components.fm && clean());
+      check('no editor overlay on dashboard', !card.shadowRoot.querySelector('[data-layout-guides],[data-layout-invalid],[data-layout-highlight]'));
     }
     async function selftest() {
       const out = [], check = (name, ok, detail = '') => { out.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' ' + detail : ''}`); document.getElementById('result').textContent = 'PROGRESS ' + out.join(' | '); };
@@ -149,7 +354,7 @@
       await drag('valve', 0, 20);
       const pinned = card._drawnModel, ret = pinned.layoutRoutes?.['fm-return'];
       check('dragging the valve keeps it fixed and routes the module on the pump side',
-        config.layout?.components?.valve?.x === 228 && pinned.components.valve.origin.y === 282 &&
+        config.layout?.components?.valve?.x === 228 && pinned.components.valve.origin.y === 281.5 &&
         ret?.points.every(p => p.x >= 137 && p.y >= 90) &&
         ret.crossings.some(c => c.otherId === 'wp-valve-return'), layout());
       editor._undoButton.click();
@@ -187,6 +392,7 @@
         await drag('tank', -40, 0);
         check(typ + ' moves domestic ports', card._drawnModel.components['domestic-boundary'].origin.x === 110 + config.layout?.components.tank?.x - 72, layout());
       }
+      await interactionTests(check);
       document.getElementById('result').textContent = 'RESULT ' + out.join(' | ');
     }
     // ?zoom=<steps> clicks + (positive) or − (negative) (for screenshots).
