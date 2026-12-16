@@ -6,8 +6,10 @@ liegen in `23173ec`. Vor dem nächsten PR den dann aktuellen Merge-Stand prüfen
 
 ## Festlegungen für Handoff 03
 
-Diese Festlegungen betreffen die geplante manuelle Rohrführung. Der aktuelle
-Editor speichert weiterhin ausschließlich das bisherige Layout V2.
+Die Umsetzung ergänzt Layout V2 um das optionale Feld `layout.routes`.
+[Bedienung, Testergebnisse und Leistungswerte](layout-manual-pipes.md)
+beschreiben den neuen Stand. Die folgenden Abschnitte zu PR #44 dokumentieren
+den Ausgangsstand.
 
 - Manuelle Wegpunkte und Endpunkte fixierter Geraden liegen an absoluten
   Positionen im Schema. Auch halbe SVG-Einheiten müssen beim Speichern und
@@ -24,8 +26,8 @@ Editor speichert weiterhin ausschließlich das bisherige Layout V2.
   Zuordnung die Vorgabe mit Hinweis erhalten. Die aktuelle Listenposition
   eignet sich dafür nicht.
 - Die [dynamische Bewertung](layout-routing-cost.md) bezieht bereits echte
-  Abzweige ein. Künftig müssen manuelle Vorgaben auch die Referenzsuche binden,
-  damit ein beabsichtigter Umweg keine Zusatzstrafe erhält. Ein Wegpunkt allein
+  Abzweige ein. Manuelle Vorgaben binden auch die Referenzsuche, damit ein
+  beabsichtigter Umweg keine Zusatzstrafe erhält. Ein Wegpunkt allein
   erzeugt keinen hydraulischen Abzweig.
 
 ## Bedienung

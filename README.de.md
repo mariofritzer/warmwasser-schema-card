@@ -155,7 +155,10 @@ Einrasten die Ausrichtung, rote Umrisse markieren Konflikte. Mit Umschalt
 oder Feinschritt bewegst du Geräte in Einzelschritten. Es lassen sich Speicher, externes Frischwassermodul,
 Wärmepumpe und Ventil, Sole-/Wasserquelle, Zusatzwärme und Solarkollektor
 anordnen. Klassische Heizkreise oder den flexiblen Verteiler verschiebst du
-als Gruppe. Die hydraulische Weiche lässt sich separat platzieren. YAML, unterstützte Fälle und bekannte Grenzen stehen im
+als Gruppe. Die hydraulische Weiche lässt sich separat platzieren.
+Unter **Leitungen** kannst du gerade Rohrstücke verschieben, Wegpunkte setzen
+und einzelne Leitungen wieder automatisch führen lassen.
+YAML, unterstützte Fälle und bekannte Grenzen stehen im
 [zweisprachigen Beta-Leitfaden](docs/layout-editor-beta.md).
 
 Der [zweisprachige Plan mit Entscheidungen](docs/component-model-plan.md)

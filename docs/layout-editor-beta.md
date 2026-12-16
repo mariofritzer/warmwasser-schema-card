@@ -45,13 +45,91 @@ wählt Warmwasser- und Pufferspeicher gemeinsam aus.
   alle ausgewählten Geräte.
 - **Rückgängig** und **Wiederholen** behandeln eine Gruppenbewegung als einen
   Schritt. Auch Sperren lassen sich rückgängig machen. **Zurücksetzen** entfernt
-  das gesamte Layout einschließlich Anschlussvorgaben und Sperren.
+  das gesamte Layout einschließlich Rohrwegen, Anschlussvorgaben und Sperren.
 - **Anschlüsse:** Für das gewählte Bauteil Auto, Links oder Rechts; bei den Speichern
   getrennt für Frischwasser- und Wärmepumpen-Anschlüsse. Auto zeigt die berechnete
   Seite. Eine Seite ohne gültigen Rohrweg wird abgelehnt.
 - **Zoom** mit − und + zwischen 50 % und 300 %. Er skaliert nur die Zeichnung in der
   Vorschau; der Rahmen bleibt gleich groß, vergrößert wird gescrollt. Die Karte selbst
   bleibt unverändert.
+
+### Leitungen bearbeiten
+
+Unter **Bearbeiten** auf **Leitungen** wechseln. Die Vorschau zeigt die
+berechneten Rohrwege mit Griffen. Bei einem bisher unveränderten Schema kann
+sich die Vorschau dadurch von der Standardzeichnung unterscheiden. Der Wechsel
+allein speichert nichts.
+
+![FM-Rücklauf mit einer fixierten Geraden zwischen Modul und Speicher](images/ww-manual-de.png)
+
+1. Eine Leitung antippen oder in der Liste anhand von ID und beiden Anschlüssen
+   wählen. Bei einer Kreuzung hilft die Liste, gezielt das andere Rohr zu wählen.
+2. Einen blauen Griff quer zur Geraden ziehen. Das verschiebt und fixiert diesen
+   Teil. Alternativ eine **Gerade** auswählen und **Gerade fixieren** drücken.
+   Dunkelblau markiert fixierte Abschnitte. **Fixierung lösen** gibt den Abschnitt
+   wieder frei. Kurze Anschlussstücke bleiben der Automatik vorbehalten.
+3. Für einen einzelnen Punkt die gewünschte freie Gerade wählen und **Wegpunkt
+   setzen** drücken. Den weißen Griff verschieben oder unter **Vorgabe** auswählen
+   und mit den Pfeiltasten bewegen. Das Raster beträgt fünf SVG-Einheiten, mit
+   Umschalt oder Feinschritt eine. **Wegpunkt entfernen** löscht nur diesen Punkt.
+   An einer gerundeten Ecke sitzt der Griff auf der rechnerischen Ecke der
+   Mittellinie vor dem Abrunden.
+4. Eine gültige Geste wird beim Loslassen zu einem Verlaufsschritt. Escape oder
+   ein abgebrochener Touch verwirft den Entwurf. Bei einer roten Konfliktanzeige
+   die Vorgabe verschieben oder lösen. Geräte können sich unabhängig bewegen.
+   Punkte und fixierte Geraden behalten ihre absoluten Positionen.
+5. **Diese Leitung automatisch führen** löscht die Vorgaben dieses Rohrs.
+   Die übrigen Vorgaben, Gerätesperren und Anschlussseiten bleiben erhalten.
+   Freie Nachbarleitungen können ihren Verlauf ändern. **Zurücksetzen** entfernt
+   das gesamte Layout.
+
+Ein gemeinsam genutztes Rohr wird einmal bearbeitet. Die Anschlüsse bis zum
+Verteiler sind editierbar, die Schienen und die festen Leitungen innerhalb
+der Heizkreis- und Verteilersymbole bleiben Teil der Gruppe. Durchführungen
+durch Pumpen, Wärmetauscher und interne Schleifen bleiben am Gerät.
+
+#### Beispiel mit zwei Leitungen
+
+Die Konfiguration fixiert einen Teil des Rücklaufs und setzt einen Punkt im
+Vorlauf. `sensor.pump` durch die eigene Pumpen-Entity ersetzen.
+
+```yaml
+type: custom:warmwasser-schema-card
+layout_editor_beta: true
+speicher:
+  typ: getrennt
+fm:
+  pumpe: sensor.pump
+layout:
+  version: 2
+  components:
+    fm: { x: 380, y: 44 }
+  routes:
+    version: 1
+    connections:
+      fm-return:
+        anchors: [fm.return, hot-tank.fm-return]
+        constraints:
+          - kind: segment
+            from: { x: 352, y: 170 }
+            to: { x: 224, y: 170 }
+      fm-supply:
+        anchors: [hot-tank.fm-supply, fm.supply]
+        constraints:
+          - { kind: point, x: 280.5, y: 46 }
+```
+
+Der Editor speichert nur bewusste Vorgaben in der Reihenfolge von Start zu Ziel.
+Pro Leitung sind bis zu zwölf Vorgaben möglich. Koordinaten liegen zwischen
+−5000 und 5000 in ganzen oder halben SVG-Einheiten. `anchors` enthält die
+fachlichen Anschlüsse und dazwischen die echten Knoten. `section` zählt ab
+null und bezieht sich auf den Abschnitt zwischen zwei aufeinanderfolgenden
+Einträgen. Ohne Angabe gilt der erste Abschnitt. Eine Brücke erzeugt keinen
+Abzweig. Bei geänderten Anschlüssen oder einem entfernten Heizkreis bleiben
+die Daten erhalten. Die gemeldete Leitung auswählen und einzeln zurücksetzen
+oder das YAML korrigieren. Vor einem Downgrade das YAML sichern.
+
+[Tests, Messungen und Grenzen](layout-manual-pipes.md)
 
 ### Format
 
@@ -103,8 +181,8 @@ layout:
   liegt, wird auch die andere Seite probiert und die kürzere gültige Variante gewählt.
   Fühlerplatten wechseln auf die Speicherseite mit weniger Anschlüssen, an einem
   Speicher mit Heizstab bleiben sie links.
-- Rohrpunkte werden nicht gespeichert, sondern bei jedem Zeichnen berechnet; Kreuzungen
-  bekommen eine Brücke.
+- Automatische Ecken und Brücken entstehen bei jedem Zeichnen neu. Manuelle
+  Vorgaben stehen im optionalen Feld `layout.routes`.
 - Das frühere Format `version: 1` wird mit einem Hinweis abgelehnt („Zurücksetzen“ oder
   neu anordnen). Ungültige Einträge melden ihren Fehlercode (`unknown-id`,
   `invalid-position`, `unknown-port`, `invalid-side`, `invalid-mode`, `out-of-range`).
@@ -221,13 +299,83 @@ and the buffer tank together.
   you lock it. To **Unlock**, select only locked devices. With a mixed selection
   the button locks all selected devices.
 - **Undo** and **Redo** treat a group movement as one step and also work for
-  locks. **Reset** clears the layout, including manual port sides and locks.
+  locks. **Reset** clears the layout, including pipe constraints, port sides and locks.
 - **Ports:** Auto, Left or Right for the selected component; for the tanks separately
   for fresh water and heat pump ports. Auto shows the resolved side. A side without a
   valid pipe route is rejected.
 - **Zoom** with − and + between 50 % and 300 %. It scales only the drawing in the
   preview; the frame keeps its size and scrolls when enlarged. The card itself is
   unchanged.
+
+### Editing pipes
+
+Set **Edit** to **Pipes**. The preview shows routed paths and handles. On an
+untouched card, this preview can differ from the standard drawing. Switching
+modes alone saves nothing.
+
+![Locked return segment between the fresh water module and the tank](images/ww-manual-en.png)
+
+1. Tap a pipe or choose it by ID and endpoints in the list. At crossings, use
+   the list to select the other pipe.
+2. Drag a blue handle perpendicular to its run to move and lock that section.
+   Alternatively, choose a **Run** and press **Lock segment**. Locked sections
+   appear in dark blue. **Unlock segment** releases one section. The router
+   reserves short runs next to ports for automatic connections.
+3. Select a free run and press **Add waypoint**. Drag the white handle or
+   select a **Constraint** and use the arrow keys. The grid step is five SVG
+   units. Shift or fine movement reduces it to one unit. **Remove waypoint**
+   removes only that point. On a rounded corner the handle marks the original
+   centerline corner before rounding.
+4. Releasing a valid drag records one undo step. Escape or a cancelled touch
+   discards the draft. If a red conflict appears, move or release the constraint.
+   When devices move, fixed segments and waypoints keep their absolute positions.
+5. **Route this pipe automatically** clears just this pipe’s constraints.
+   Other constraints, device locks and port sides remain intact. Automatic
+   neighbors may move. **Reset** clears the entire layout.
+
+Edit a shared pipe once. Connections to the manifold are editable. Rails and
+fixed lines inside circuit and distributor symbols stay with their group.
+Pump internals, heat exchangers and internal loops stay with their device.
+
+#### Example with two pipes
+
+This configuration locks a return segment and adds one supply waypoint.
+Replace `sensor.pump` with your own pump entity.
+
+```yaml
+type: custom:warmwasser-schema-card
+layout_editor_beta: true
+speicher:
+  typ: getrennt
+fm:
+  pumpe: sensor.pump
+layout:
+  version: 2
+  components:
+    fm: { x: 380, y: 44 }
+  routes:
+    version: 1
+    connections:
+      fm-return:
+        anchors: [fm.return, hot-tank.fm-return]
+        constraints:
+          - kind: segment
+            from: { x: 352, y: 170 }
+            to: { x: 224, y: 170 }
+      fm-supply:
+        anchors: [hot-tank.fm-supply, fm.supply]
+        constraints:
+          - { kind: point, x: 280.5, y: 46 }
+```
+
+The editor saves only explicit constraints in order from source to destination.
+Each pipe supports up to twelve constraints. Coordinates must be whole or half
+SVG units between −5000 and 5000. The `anchors` array identifies the ports and
+real junctions between them. The optional zero-based `section` selects the span
+between consecutive anchors and defaults to the first span. A bridge does not
+create a junction. If a port changes or a circuit disappears, the editor keeps
+the saved data. Select the affected pipe and reset it individually or correct
+the YAML. Back up your YAML before downgrading.
 
 ### Format
 
@@ -275,7 +423,8 @@ layout:
   port faces the heat pump. Only when a device is above or below the tank is the other
   side tried as well, keeping the shorter valid variant. Sensor plates move to the tank
   side with fewer ports; on a tank with a heater they stay on the left.
-- Pipe points are not stored but computed on every render; crossings get a bridge.
+- Automatic corners and bridges are recalculated on every render. Manual
+  constraints use the optional `layout.routes` field.
 - The former format `version: 1` is rejected with a notice (reset or rearrange).
   Invalid entries report their error code (`unknown-id`, `invalid-position`,
   `unknown-port`, `invalid-side`, `invalid-mode`, `out-of-range`).
