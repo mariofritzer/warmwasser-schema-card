@@ -84,8 +84,18 @@ test('buffer sensor plates may not overlap the hot-water tank', () => {
   assert.equal(card._layoutResult.code, 'collision');
 });
 
-test('a position without a clear route falls back instead of throwing', () => {
-  const { card, html } = render(config(at({ fm: { x: 0, y: -120 } })));
+test('a module above the tank can use the left face of both components', () => {
+  const m = reloadLayout(config(at({ fm: { x: 0, y: -120 } })));
+  assert.equal(m.components.fm.ports.supply.side, 'left');
+  assert.equal(m.components['hot-tank'].ports['fm-return'].side, 'left');
+  assert.ok(m.layoutRoutes['fm-return'].points[1].x < m.layoutRoutes['fm-supply'].points[1].x);
+});
+
+test('pinned opposing ports without a clear route fall back instead of throwing', () => {
+  const left = { mode: 'manual', side: 'left' }, right = { mode: 'manual', side: 'right' };
+  const { card, html } = render(config(at({ fm: { x: 0, y: -120 } }, {
+    'fm.supply': right, 'fm.return': right, 'hot-tank.fm-supply': left, 'hot-tank.fm-return': left
+  })));
   assert.equal(card._layoutResult.status, 'unsupported');
   assert.notEqual(card._layoutResult.code, 'collision');
   assert.match(html, /class="layout-note"/);
@@ -140,6 +150,40 @@ test('a manual port side is kept even when auto would choose the other side', ()
   const forced = render(config(at({ fm: { x: -200, y: 14 } }, { 'hot-tank.fm-supply': { mode: 'manual', side: 'right' } })));
   if (forced.card._layoutResult.status === 'applied') assert.equal(forced.card._drawnModel.components['hot-tank'].ports['fm-supply'].side, 'right');
   else assert.equal(forced.card._layoutResult.status, 'unsupported');
+});
+
+test('stacked FM and hot tank use short right lanes with one supply bridge, including after reload', () => {
+  const components = { wp: { x: -300, y: 150 }, fm: { x: 337, y: 33 },
+    'hot-tank': { x: 317, y: 263 }, 'buffer-tank': { x: 22, y: 263 } };
+  const right = { mode: 'manual', side: 'right' };
+  for (const pinned of [false, true]) for (const moved of [false, true]) {
+    const cfg = withSupplyValve(components, { typ: 'sole', quelle_ein: 'sensor.ein', quelle_aus: 'sensor.aus' });
+    if (pinned) cfg.layout.ports = { 'fm.supply': right, 'fm.return': right };
+    if (moved) cfg.layout.routes = { version: 1, connections: {
+      'fm-return': { constraints: [{ kind: 'segment', from: { x: 535, y: 109 }, to: { x: 535, y: 398 } }] }
+    } };
+    const m = reloadLayout(cfg);
+    const supply = m.layoutRoutes['fm-supply'], ret = m.layoutRoutes['fm-return'];
+    for (const name of ['supply', 'return']) {
+      assert.equal(m.components.fm.ports[name].side, 'right');
+      assert.equal(m.components['hot-tank'].ports['fm-' + name].side, 'right');
+    }
+    for (const { points } of [supply, ret]) {
+      assert.equal(points.length, 4);
+      assert.equal(points[0].y, points[1].y);
+      assert.equal(points[1].x, points[2].x);
+      assert.equal(points[2].y, points[3].y);
+      assert.ok(points[1].x > Math.max(points[0].x, points[3].x));
+    }
+    assert.ok(supply.points[1].x < ret.points[1].x);
+    if (moved) assert.equal(ret.points[1].x, 535);
+    else assert.ok(ret.points[1].x - ret.points[0].x <= 50);
+    assert.deepEqual(plain(supply.crossings), [{
+      point: { x: supply.points[1].x, y: ret.points[0].y }, otherId: 'fm-return', bridge: true
+    }]);
+    assert.equal(ret.crossings.length, 1);
+    assert.equal(ret.crossings[0].bridge, false);
+  }
 });
 
 test('tanks below the module route both pipes without contact', () => {

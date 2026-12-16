@@ -1283,6 +1283,26 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
     if (!best || cost.score < best.cost.score) best = { model, cost };
   };
   const preferred = layoutVariant(c, parsed, {});
+  const hot = preferred.components[c.typ === 'getrennt' ? 'hot-tank' : 'tank'];
+  const overlaps = (id) => { const b = preferred.components[id]; return !!b && b.origin.x < hot.origin.x + hot.bounds.width && hot.origin.x < b.origin.x + b.bounds.width; };
+  const fmFlip = overlaps('fm'), wpFlip = !!c.wp && overlaps('wp');
+  // Vertically stacked modules can share the same outside face with the
+  // hot tank. Mirroring a facing pair alone never tries these arrangements.
+  const fm = preferred.components.fm;
+  if (fmFlip && preferred.components['hot-tank'] && fm.origin.y + fm.bounds.height <= hot.origin.y) {
+    const refs = ['fm.supply', 'fm.return', 'hot-tank.fm-supply', 'hot-tank.fm-return'];
+    for (const side of ['right', 'left']) {
+      if (refs.some(ref => parsed.ports[ref] && parsed.ports[ref] !== side)) continue;
+      const stacked = layoutVariant(c, parsed, { fm: side === 'left', fmSide: side });
+      // A 20-unit lane clears both the port escape and the bridge at
+      // the return bend (8 bend + 6 bridge + 5 half stroke, plus 1).
+      const sign = side === 'right' ? 1 : -1;
+      const outer = Math.max(...refs.map(ref => sign * diagramPort(stacked, ref).x));
+      stacked.fmLanes = { 'fm-supply': sign * (outer + 20), 'fm-return': sign * (outer + 40) };
+      evaluate(stacked);
+    }
+    if (best && !best.cost.retry) return { status: 'applied', model: best.model };
+  }
   if (preferred.components.wp &&
       (!preferred.components.fm || preferred.fmLeft === preferred.wpLeft)) {
     for (const plan of layoutPlans(preferred, parsed.components.valve)) {
@@ -1305,10 +1325,7 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
       if (best && !best.cost.retry) break;
     }
   }
-  const hot = preferred.components[c.typ === 'getrennt' ? 'hot-tank' : 'tank'];
-  const overlaps = (id) => { const b = preferred.components[id]; return !!b && b.origin.x < hot.origin.x + hot.bounds.width && hot.origin.x < b.origin.x + b.bounds.width; };
   // Mirror only ambiguous positions, never route around the far side.
-  const fmFlip = overlaps('fm'), wpFlip = !!c.wp && overlaps('wp');
   if (fmFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft }));
   if (wpFlip) evaluate(layoutVariant(c, parsed, { wp: !preferred.wpLeft }));
   if (fmFlip && wpFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft, wp: !preferred.wpLeft }));
@@ -1394,7 +1411,7 @@ function layoutVariant(c, parsed, flip) {
   const center = (b) => b.origin.x + b.bounds.width / 2, fmCenter = fm ? center(fm) : Infinity, wp = model.components.wp;
   model.fmLeft = flip.fm ?? fmCenter < center(hot);          // tank fm ports on the left
   model.wpLeft = wp ? flip.wp ?? center(wp) < center(hot) : false;   // tank heat-pump ports on the left
-  const auto = (id, name) => id === 'fm' ? (model.fmLeft ? 'right' : 'left')
+  const auto = (id, name) => id === 'fm' ? (flip.fmSide ?? (model.fmLeft ? 'right' : 'left'))
     : id === 'wp' ? (model.wpLeft ? 'right' : 'left')
     : id === 'valve' ? parsed.ports[`${id}.${name}`] ?? flip.plan?.valveSide ?? (center(wp) < center(model.components.valve) ? 'left' : 'right')
     : name.startsWith('fm-') ? (model.fmLeft ? 'left' : 'right') : (model.wpLeft ? 'left' : 'right');
@@ -2210,11 +2227,14 @@ function routeDiagramConnections(model, ids, options = {}, geometry) {
     if (model.routingScope && !(model.layoutRouting ? model.routingScope.layoutFm : model.routingScope.fm)) { result[id] = { status:'unsupported', reason:'unsupported-configuration' }; continue; }
     const displacedSource = sourceIds.includes(id) && resolved[0].x !== resolved.at(-1).x;
     const requiredVias = resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y }));
-    const guides = model.layoutGuides?.[id] || [];
+    const lane = model.fmLanes?.[id];
+    const guided = !!model.layoutGuides || lane != null;
+    const guides = lane == null ? model.layoutGuides?.[id] || []
+      : [resolved[0], resolved.at(-1)].map(p => ({ x: lane, y: p.y }));
     const constraints = model.manualRoutes?.[id] || [];
     const {vias, fixedViaIndices} = constraints.length ? manualPipeVias(constraints, requiredVias)
       : {vias:[...guides, ...requiredVias.filter(v => !guides.some(g => g.x === v.x && g.y === v.y))]};
-    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: !!model.layoutGuides && !displacedSource && !constraints.length,
+    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: guided && !displacedSource && !constraints.length,
       vias, fixedViaIndices, obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
     if (constraints.length && (routed.status !== 'routed' || !manualRouteMatches(routed.points, constraints))) {
       let index = routed.status === 'routed' ? manualRouteConflictIndex(routed.points, constraints) : 0;
@@ -2234,7 +2254,7 @@ function routeDiagramConnections(model, ids, options = {}, geometry) {
     const role = resolved[0].role === 'supply' && resolved.at(-1).role === 'supply' ? 'supply' : 'neutral';
     const nodes = resolved.map(p => ({ ref:p.ref, x:p.x, y:p.y }));
     // A crossing can lie on a straight escape lead or search waypoint.
-    if (model.layoutGuides || constraints.length) normalizeDirectedPolyline(routed.points, nodes);
+    if (guided || constraints.length) normalizeDirectedPolyline(routed.points, nodes);
     candidates.push({ id, role, points:routed.points, nodes,
       ...(model.layoutRouting ? { endpoints: { from: resolved[0], to: resolved.at(-1), vias: constraints.length ? vias : resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), fixedViaIndices, manual:constraints.length > 0, constraints } } : {}) });
   }
@@ -2255,8 +2275,14 @@ function routeDiagramConnections(model, ids, options = {}, geometry) {
     }
     // Retry overlapping independent routes with earlier pipes as obstacles.
     if (compiled.status !== 'routed' && model.layoutRouting && (!model.layoutGuides || Object.keys(model.manualRoutes || {}).length) && candidates.length > 1 && candidates.length === ids.length) {
-      const retry = sequentialLayoutRoutes(candidates, obstacles);
-      if (retry) compiled = retry;
+      // Keep paired FM lanes in place when other pipes need a second pass.
+      // Recompile the full batch to validate all crossings and clearances.
+      const pending = model.fmLanes ? candidates.filter(c => model.fmLanes[c.id] == null) : candidates;
+      const retry = pending.length && sequentialLayoutRoutes(pending, obstacles);
+      if (retry && model.fmLanes) {
+        for (const r of batchRoutes) if (retry.routes[r.id]) r.points = retry.routes[r.id].points;
+        compiled = compile(8);
+      } else if (retry) compiled = retry;
     }
     if (compiled.status !== 'routed' && Object.keys(model.manualRoutes || {}).length) {
       const id = compiled.connectionIds?.find(key => model.manualRoutes[key]?.length) || candidates.find(c => c.endpoints.manual)?.id;
