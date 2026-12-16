@@ -428,6 +428,42 @@
       action('reset').click();
       check('reset invalid input without losing the device position', !config.layout.routes && config.layout.components.fm.x===380);
 
+      const sample = base('getrennt',{ wp:{...source('sole').wp,ventil_position:'vorlauf'},
+        layout:{version:2,components:{wp:{x:-300,y:150},fm:{x:337,y:33},
+          'hot-tank':{x:317,y:263},'buffer-tank':{x:22,y:263}}} });
+      const outlet = () => editor.shadowRoot.querySelector('[data-valve-upper]');
+      const change = (select,value) => { select.value=value; select.dispatchEvent(new Event('change',{bubbles:true})); };
+      const feed = () => card._drawnModel.connections['wp-upper-supply'].from;
+      check('no outlet choice on a return valve',outlet().parentElement.hidden);
+      install(sample);
+      change(editor.shadowRoot.querySelector('.component-select'),'valve');
+      check('supply valve shows automatic top destination', !outlet().parentElement.hidden &&
+        outlet().selectedOptions[0].text==='Auto (Warmwasser)' && feed()==='valve.upper');
+      change(outlet(),'buffer-tank');
+      check('reassigning outlets changes both pipes', config.layout.valve_upper==='buffer-tank' &&
+        feed()==='valve.lower' && card._drawnModel.connections['wp-lower-supply'].from==='valve.upper');
+      control('undo').click();
+      check('outlet undo restores automatic routing', !config.layout.valve_upper && feed()==='valve.upper');
+      control('redo').click();
+      install(config); mode('pipes'); selectPipe('wp-upper-supply');
+      check('pipe mode offers the saved assignment after reload',!outlet().parentElement.hidden &&
+        outlet().value==='buffer-tank' && feed()==='valve.lower');
+      change(outlet(),'hot-tank');
+      selectPipe('wp-lower-supply');
+      check('both supply branches share the selector',outlet().value==='hot-tank' && !outlet().parentElement.hidden);
+      change(outlet(),'auto');
+      check('auto clears only the override',snapshot()===JSON.stringify(sample.layout) && feed()==='valve.upper');
+      selectPipe('fm-supply');
+      check('unrelated pipes have no valve outlet setting',outlet().parentElement.hidden);
+      sample.layout.routes={version:1,connections:{'wp-upper-supply':{anchors:['valve.upper','hot-tank.wp-supply'],
+        constraints:[{kind:'segment',from:{x:-125,y:197},to:{x:293,y:197}}]}}};
+      install(sample); mode('pipes'); selectPipe('wp-upper-supply');
+      const pinned=snapshot();
+      change(outlet(),'buffer-tank');
+      check('incompatible outlet choice preserves locked supply and selection',snapshot()===pinned &&
+        outlet().value==='auto' && editor._layoutStatus.textContent.includes('wp-upper-supply') && !editor._undo.length);
+
+
     }
     async function selftest() {
       const out = [], check = (name, ok, detail = '') => { out.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' ' + detail : ''}`); document.getElementById('result').textContent = 'PROGRESS ' + out.join(' | '); };

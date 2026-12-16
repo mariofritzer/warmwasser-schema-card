@@ -163,6 +163,8 @@ test('stacked FM and hot tank use short right lanes with one supply bridge, incl
       'fm-return': { constraints: [{ kind: 'segment', from: { x: 535, y: 109 }, to: { x: 535, y: 398 } }] }
     } };
     const m = reloadLayout(cfg);
+    assert.equal(m.connections['wp-upper-supply'].from, 'valve.upper');
+    assert.equal(m.layoutRoutes['wp-upper-supply'].crossings.length, 0);
     const supply = m.layoutRoutes['fm-supply'], ret = m.layoutRoutes['fm-return'];
     for (const name of ['supply', 'return']) {
       assert.equal(m.components.fm.ports[name].side, 'right');
@@ -424,6 +426,55 @@ test('components may be parked far out while rearranging', () => {
   assert.equal(render(config(at({ fm: { x: 5001, y: 14 } }))).card._layoutResult.code, 'out-of-range');
   assert.equal(render(config(at({ fm: { x: 340, y: -5001 } }))).card._layoutResult.code, 'out-of-range');
 });
+test('side-by-side tanks use the cheaper supply outlet order in either direction', () => {
+  for (const right of [false, true]) {
+    const cfg = withSupplyValve({ wp: { x: -300, y: 150 }, valve: { x: -140, y: 213 },
+      'hot-tank': { x: right ? 317 : 22, y: 263 }, 'buffer-tank': { x: right ? 22 : 317, y: 263 } });
+    delete cfg.fm;
+    const m = reloadLayout(cfg);
+    assert.equal(m.connections['wp-upper-supply'].from, right ? 'valve.upper' : 'valve.lower');
+    assert.equal(m.connections['wp-lower-supply'].from, right ? 'valve.lower' : 'valve.upper');
+    assert.equal(m.layoutRoutes['wp-upper-supply'].crossings.length, 0);
+    assert.equal(m.layoutRoutes['wp-lower-supply'].crossings.length, 0);
+    assert.deepEqual(plain(m.components.valve.origin), cfg.layout.components.valve);
+  }
+});
+
+test('outlet override preserves the charged tank, flow animation and valve indicator', () => {
+  const cfg = withSupplyValve({ wp: { x: -300, y: 150 }, fm: { x: 337, y: 33 },
+    'hot-tank': { x: 317, y: 263 }, 'buffer-tank': { x: 22, y: 263 } },
+    { typ: 'sole', quelle_ein: 'sensor.ein', quelle_aus: 'sensor.aus', ventil: 'binary_sensor.fm', betrieb: 'binary_sensor.fm' });
+  for (const upper of ['auto','buffer-tank','hot-tank']) {
+    cfg.layout.valve_upper = upper;
+    const m = reloadLayout(cfg);
+    const top = upper !== 'buffer-tank';
+    assert.equal(m.connections['wp-upper-supply'].from, top ? 'valve.upper' : 'valve.lower');
+    assert.equal(m.connections['wp-upper-supply'].to, 'hot-tank.wp-supply');
+    assert.equal(m.connections['wp-lower-supply'].from, top ? 'valve.lower' : 'valve.upper');
+    assert.equal(m.connections['wp-lower-supply'].to, 'buffer-tank.lower-supply');
+    for (const invert of [false, true]) {
+      const {html} = render({...cfg, wp:{...cfg.wp, ventil_invertieren:invert}});
+      const flowing = id => html.includes('d="' + m.layoutRoutes[id].path + '" class="w3"');
+      assert.equal(flowing('wp-upper-supply'), !invert);
+      assert.equal(flowing('wp-lower-supply'), invert);
+      const y = top !== invert ? 213 : 241;
+      assert.match(html, new RegExp('d="M-134 ' + y + 'H-116L-125 227Z" fill="[^"]+" fill-opacity="0.9"'));
+    }
+  }
+});
+
+test('outlet configuration is limited to split supply valves and accepted without component positions', () => {
+  const cfg = withSupplyValve({});
+  cfg.layout.valve_upper = 'hot-tank';
+  assert.equal(render(cfg).card._layoutResult.status, 'applied');
+  assert.equal(render({...cfg, wp:{leistung:'sensor.wp'}}).card._layoutResult.code, 'invalid-layout');
+  assert.equal(render({...cfg, speicher:{typ:'schicht'}}).card._layoutResult.code, 'invalid-layout');
+  cfg.layout.valve_upper = 'left';
+  assert.equal(render(cfg).card._layoutResult.code, 'invalid-layout');
+  cfg.layout.valve_upper = 'auto';
+  assert.equal(render(cfg).card._layoutResult.status, 'none');
+});
+
 test('a buffer above the hot-water tank takes the valve outlet on top', () => {
   const layout = { wp: { x: -175, y: 150 }, 'buffer-tank': { x: 120, y: -40 }, 'hot-tank': { x: 380, y: 260 }, fm: { x: 620, y: 200 } };
   const { card } = render(withSupplyValve(layout, { ventil: 'sensor.top' }));

@@ -864,7 +864,10 @@ function parseLayout(c, model) {
   if (!layoutObject(layout)) return fail('invalid', 'invalid-layout');
   if (layout.version === 1) return fail('invalid', 'legacy-version');
   if (layout.version !== 2) return fail('invalid', 'unsupported-version');
-  if (Object.keys(layout).some((k) => !['version', 'components', 'ports', 'locked', 'routes'].includes(k))) return fail('invalid', 'invalid-layout');
+  if (Object.keys(layout).some((k) => !['version', 'components', 'ports', 'locked', 'routes', 'valve_upper'].includes(k))) return fail('invalid', 'invalid-layout');
+  if (layout.valve_upper !== undefined && (!hasSupplyOutlets(model) ||
+      !['auto', 'hot-tank', 'buffer-tank'].includes(layout.valve_upper))) return fail('invalid', 'invalid-layout');
+  const valveUpper = layout.valve_upper === 'auto' ? undefined : layout.valve_upper;
   if (model.invalidListIds) return fail('invalid', 'duplicate-id');
   const movable = new Set(layoutKeys(c, model).flatMap((k) => layoutComponentIds(c, k)));
   const components = {}, ports = {};
@@ -907,9 +910,9 @@ function parseLayout(c, model) {
   if (layout.routes !== undefined) {
     const parsed = parseManualRoutes(layout.routes, model);
     if (parsed.status) return parsed;
-    return { components, ports, routes:parsed.routes };
+    return { components, ports, valveUpper, routes:parsed.routes };
   }
-  return { components, ports };
+  return { components, ports, valveUpper };
 }
 const LAYOUT_MARGIN = 6;
 function layoutCollision(c, model) {
@@ -1203,10 +1206,32 @@ function manualSectionConflict(points, junctions, constraints) {
   });
 }
 
+function hasSupplyOutlets(model) {
+  return !!(model?.components['hot-tank'] && model.connections['wp-valve-supply']);
+}
+
+// Separate tanks can have different inlet heights even when their tops align.
+// Compare both assignments for side-by-side tanks using the whole routing cost.
+// Keep connection IDs and saved waypoints attached to the destination tank.
+function supplyOutletVariants(model, upper) {
+  if (!hasSupplyOutlets(model)) return [model];
+  const hot = model.components['hot-tank'], buffer = model.components['buffer-tank'];
+  const overlap = hot.origin.y < buffer.origin.y + buffer.bounds.height &&
+    buffer.origin.y < hot.origin.y + hot.bounds.height;
+  if (!upper && !overlap) upper = hot.origin.y < buffer.origin.y ? 'hot-tank' : 'buffer-tank';
+  if (upper === 'hot-tank') return [model];
+  const edges = model.connections;
+  const swapped = { ...model, valveSwapped:true, connections: { ...edges,
+    'wp-upper-supply': { ...edges['wp-upper-supply'], from:'valve.lower' },
+    'wp-lower-supply': { ...edges['wp-lower-supply'], from:'valve.upper' }
+  } };
+  return upper === 'buffer-tank' ? [swapped] : [model, swapped];
+}
+
 function layoutDiagramModel(c, base = diagramModel(c), force = false) {
   const parsed = parseLayout(c, base);
   if (parsed.status) return parsed;
-  if (!force && !Object.keys(parsed.components).length && !Object.keys(parsed.ports).length && !Object.keys(parsed.routes || {}).length) return { status: 'none' };
+  if (!force && !parsed.valveUpper && !Object.keys(parsed.components).length && !Object.keys(parsed.ports).length && !Object.keys(parsed.routes || {}).length) return { status: 'none' };
   // Prefer facing ports. Try mirrored variants where positions overlap.
   let best = null, failure = null, detail = null;
   const routingIds = primaryRouteIds(base);
@@ -1218,6 +1243,10 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
     const overlap = layoutCollision(c, model);
     if (overlap) { if (!failure) { failure = 'collision'; detail = overlap; } return; }
     const geometry = routingGeometry(model, routingIds);
+    for (const variant of supplyOutletVariants(model, parsed.valveUpper)) evaluateRoutes(variant, geometry);
+  };
+  const evaluateRoutes = (model, geometry) => {
+    const meter = model.components['wp-meter'];
     const routes = routeDiagramConnections(model, routingIds, {}, geometry);
     if (Object.values(routes).every(r => r.status === 'routed') && (model.components.manifolds || model.components['solar-collector'])) {
       const joined = compileLayoutBranches(model, routes);
@@ -1460,13 +1489,6 @@ function layoutVariant(c, parsed, flip) {
     b.routingAreas = [{ ...b.bounds }, ...Object.values(b.ports).filter(p => p.stub).map(p => ({ ...p.stub }))];
   if (model.connections['wp-valve-supply']) {
     model.connections['wp-valve-supply'].routingPolicy = 'external';
-    // The upper outlet feeds whichever tank is higher.
-    const at = (ref) => { const [id, name] = ref.split('.'), b = model.components[id]; return b.origin.y + b.ports[name].y; };
-    const k = model.connections;
-    if (split && at(k['wp-lower-supply'].to) < at(k['wp-upper-supply'].to)) {
-      k['wp-upper-supply'].from = 'valve.lower'; k['wp-lower-supply'].from = 'valve.upper';
-      model.valveSwapped = true;
-    }
     // Join both returns at a free tee near the pump inlet.
     const junction = model.junctions['return-junction'];
     if (junction) {
@@ -2935,12 +2957,12 @@ const renderPumpe = (x, y, d, on, aktiv) => {
     `<path d="M${r2(x + 10 * dx)} ${r2(y + 10 * dy)}L${r2(x - 5 * dx + 8.66 * dy)} ${r2(y - 5 * dy + 8.66 * dx)}L${r2(x - 5 * dx - 8.66 * dy)} ${r2(y - 5 * dy - 8.66 * dx)}Z" fill="${on ? aktiv : '#6b7280'}"/>`;
 };
 // d = -1 draws the mirrored symbol (side port left, motor right); layouts only.
-const renderMischer = (x, y, cl, a, cw, ck, d = 1) =>
+const renderMischer = (x, y, cl, a, cw, ck, d = 1, verticalOutlets = false) =>
   `<line x1="${x}" y1="${y}" x2="${x - 18 * d}" y2="${y}" stroke="#8a9099" stroke-width="2"/>` +
   `<rect x="${d > 0 ? x - 34 : x + 18}" y="${y - 9}" width="16" height="18" rx="3" class="wm"/>` +
   `<text x="${x - 26 * d}" y="${y + 3}" font-size="8" class="wc wt" fill="#cfd4da">M</text>` +
   `<path d="M${x - 9} ${y - 14}H${x + 9}L${x} ${y}ZM${x - 9} ${y + 14}H${x + 9}L${x} ${y}ZM${x + 15 * d} ${y - 9}V${y + 9}L${x} ${y}Z" fill="#1f2329" stroke="${cl}" stroke-width="1.6" stroke-linejoin="round"/>` +
-  (a !== null ? `<path d="M${x - 9} ${y - 14}H${x + 9}L${x} ${y}Z" fill="${cw}" fill-opacity="${r2(0.1 + 0.8 * a)}"/><path d="M${x + 15 * d} ${y - 9}V${y + 9}L${x} ${y}Z" fill="${ck}" fill-opacity="${r2(0.9 - 0.8 * a)}"/>` : '') +
+  (a !== null ? `<path d="M${x - 9} ${y - 14}H${x + 9}L${x} ${y}Z" fill="${cw}" fill-opacity="${r2(0.1 + 0.8 * a)}"/><path d="${verticalOutlets ? `M${x - 9} ${y + 14}H${x + 9}` : `M${x + 15 * d} ${y - 9}V${y + 9}`}L${x} ${y}Z" fill="${ck}" fill-opacity="${r2(0.9 - 0.8 * a)}"/>` : '') +
   `<circle cx="${x}" cy="${y}" r="2.5" fill="${cl}"/>`;
 
 const renderChip = (icon, text, on, e, aktiv) =>
@@ -3200,14 +3222,16 @@ function renderHeatingCircuits({ W8, c, model, more, S, openComponent, closeComp
   return o;
 }
 
-function renderValve({ WP, W, model, more, mischer, CK, CW, vb, supply }) {
+function renderValve({ WP, W, model, more, CK, CW, vb, supply }) {
   if (!WP) return '';
   if (supply) CK = CW;   // in the supply the valve takes the supply colour
   const v = model.components.valve, d = v.ports.wp.side === 'left' ? -1 : 1;
   const vx = v.origin.x + (d > 0 ? 34 : v.bounds.width - 34), vy = v.origin.y + v.bounds.height / 2;
   // Swapped outlets (layouts): the upper outlet feeds the buffer.
   if (model.valveSwapped && vb !== null) vb = 1 - vb;
-  return W.ventil ? `<g${more(W.ventil)}>${mischer(vx, vy, CK, vb, CW, CK, d)}</g>` : mischer(vx, vy, CK, null, CW, CK, d);
+  // On the split supply valve the side port is the common pump inlet.
+  const symbol = renderMischer(vx, vy, CK, W.ventil ? vb : null, CW, CK, d, model.layoutRouting && hasSupplyOutlets(model));
+  return W.ventil ? `<g${more(W.ventil)}>${symbol}</g>` : symbol;
 }
 
 function renderAdditionalHeatFlue({ K, kTyp, L, S, openComponent, closeComponent }) {
@@ -3672,7 +3696,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     if (distributorSlots) o += renderDistributor(model, distributorSlots, distributorState, { pumpe, more, CW, CK, F, language: sprache(c, h) });
 
     /* Umschaltventil WP + T-Stücke */
-    o += renderValve({ WP, W, model, more, mischer, CK, CW, vb, supply: WP && c.wp.ventil_position === 'vorlauf' });
+    o += renderValve({ WP, W, model, more, CK, CW, vb, supply: WP && c.wp.ventil_position === 'vorlauf' });
     if (WP && model.junctions['return-junction']) o += tee(model.junctions['return-junction'].x, model.junctions['return-junction'].y);
     if (HK && WP) {
       const a = model.junctions[model.connections['wp-lower-supply'].via[0]], b = model.junctions[model.connections['wp-lower-return'].via[0]];
@@ -4171,6 +4195,19 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     if (!Object.keys(ports).length) delete next.ports;
     return Object.keys(next).length > 1 ? next : null;
   }
+  _layoutValveControl() {
+    const select = this._valveUpper;
+    const target = this._layoutMode === 'pipes'
+      ? ['wp-upper-supply', 'wp-lower-supply'].includes(this._pipeKey)
+      : this._selected === 'valve';
+    select.parentElement.hidden = !target || !hasSupplyOutlets(this._preview?._baseModel);
+    if (select.parentElement.hidden) return;
+    const de = this._layoutDe(), hot = de ? 'Warmwasser' : 'Hot water', buffer = de ? 'Puffer' : 'Buffer';
+    const current = this._preview._drawnModel?.valveSwapped ? buffer : hot;
+    const value = this._config.layout?.valve_upper || 'auto';
+    select.options[0].text = value === 'auto' ? `Auto (${current})` : 'Auto';
+    select.value = value;
+  }
   _layoutPortControls() {
     const host = this._portControls;
     if (!host) return;
@@ -4328,7 +4365,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     for (const el of [this._componentSelect.parentElement,this._selectionHost,this._lockButton,
         this._portControls,...this._moveButtons]) el.hidden = mode;
     this._preview.shadowRoot?.querySelector('[data-pipe-overlay]')?.remove();
-    if (!mode) return;
+    if (!mode) return this._layoutValveControl();
     const model = manualPipePreview(this._preview);
     const entries = Object.entries(model?.layoutRoutes || {}).map(([id,route]) =>
       ({id, route, key:manualPipeKey(model,id)})).filter(e => e.key);
@@ -4350,6 +4387,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     };
     const names = LAYOUT_LABELS[de ? 'de' : 'en'];
     const label = ref => names[ref.split('.')[0]] || ref;
+    this._layoutValveControl();
     const options = entries.map(({key,id}) => {
       const edge = model?.connections[id];
       return [key,edge ? key+' · '+label(edge.from)+' → '+label(edge.to) : key];
@@ -4597,7 +4635,11 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       `<p>${de?'Vorgabe mit Pfeiltasten bewegen. Umschalt für Feinschritte. Escape bricht das Ziehen ab.':'Use arrow keys to move a constraint. Hold Shift for fine steps. Escape cancels a drag.'}</p></div>` +
       `<label>${de ? 'Komponente' : 'Component'} <select class="component-select"></select></label>` +
       `<div class="layout-selection"></div><label><input type="checkbox" data-layout-fine> ${de ? 'Feinschritt (1 Einheit)' : 'Fine movement (1 unit)'}</label>` +
-      `<button type="button" data-cmd="lock"></button><div class="layout-ports"></div><div class="layout-status" role="status" aria-live="polite"></div>` +
+      `<button type="button" data-cmd="lock"></button><div class="layout-ports"></div>` +
+      `<label class="valve-upper" hidden>${de ? 'Oberer Ventilausgang' : 'Upper valve outlet'} <select data-valve-upper>` +
+      `<option value="auto">Auto</option><option value="hot-tank">${de ? 'Warmwasser' : 'Hot water'}</option>` +
+      `<option value="buffer-tank">${de ? 'Puffer' : 'Buffer'}</option></select></label>` +
+      `<div class="layout-status" role="status" aria-live="polite"></div>` +
       `<div class="layout-buttons"><button type="button" data-cmd="left" aria-label="${de ? 'Nach links' : 'Move left'}">←</button><button type="button" data-cmd="right" aria-label="${de ? 'Nach rechts' : 'Move right'}">→</button>` +
       `<button type="button" data-cmd="up" aria-label="${de ? 'Nach oben' : 'Move up'}">↑</button><button type="button" data-cmd="down" aria-label="${de ? 'Nach unten' : 'Move down'}">↓</button>` +
       `<div class="layout-history"><button type="button" data-cmd="undo">${de ? 'Rückgängig' : 'Undo'}</button><button type="button" data-cmd="redo">${de ? 'Wiederholen' : 'Redo'}</button></div><button type="button" data-cmd="reset">${de ? 'Zurücksetzen' : 'Reset'}</button></div></div></div></div>` +
@@ -4641,6 +4683,13 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     });
     this._componentSelect = box.querySelector('.component-select');
     this._portControls = box.querySelector('.layout-ports');
+    this._valveUpper = box.querySelector('[data-valve-upper]');
+    this._valveUpper.addEventListener('change', () => {
+      const layout = { version:2, ...this._config.layout };
+      if (this._valveUpper.value === 'auto') delete layout.valve_upper;
+      else layout.valve_upper = this._valveUpper.value;
+      this._layoutSet(Object.keys(layout).length > 1 ? layout : null);
+    });
     this._selectionHost = box.querySelector('.layout-selection'); this._lockButton = box.querySelector('[data-cmd=lock]'); this._fine = box.querySelector('[data-layout-fine]');
     this._componentSelect.addEventListener('change', () => {
       const key = this._componentSelect.value || null;
@@ -4841,6 +4890,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       [data-pipe-controls] p{margin:0}.layout-editor [data-cmd=lock]{margin:6px}
       .layout-selection{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.layout-selection label{white-space:nowrap}
       .layout-buttons{display:flex;gap:6px;flex-wrap:wrap}.layout-ports{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
+      .valve-upper{display:block;margin-top:10px}
       .layout-status{margin:8px 0;min-height:1.4em}
       .preview{user-select:none}.preview>*{display:block;min-width:0}
       .layout-zoom{display:flex;gap:6px;justify-content:flex-end;margin-bottom:6px}.layout-zoom button{padding:4px 10px;min-width:36px}

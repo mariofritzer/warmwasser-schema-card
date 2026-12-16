@@ -224,8 +224,21 @@ Zwischenräumen mehrere Rohrwege. Kürzere Leitungen, weniger Brücken und wenig
 Bögen erhalten Vorrang. Bei wenig Platz kann die Temperaturlegende zur Seite rücken.
 Bei kleinen Warmwasserspeichern mit Heizstab kann sich der Abstand der oberen
 Anschlüsse ändern. Manuell gesetzte Ventile behalten ihre Position.
-Liegt der Puffer höher als der Warmwasserspeicher, versorgt der obere Ventilausgang den
-Puffer; die Stellungsanzeige des Ventils dreht mit.
+Bei getrennten Speichern mit Vorlaufventil legt **Oberer Ventilausgang** fest,
+welcher Speicher im Schema oben angeschlossen ist. Die Einstellung erscheint beim
+Umschaltventil und im Modus **Leitungen** bei beiden abgehenden Vorläufen.
+
+- **Auto** vergleicht bei seitlich nebeneinander stehenden Speichern beide
+  Zuordnungen anhand aller Rohrwege. Bei übereinander stehenden Speichern
+  erhält der höher gelegene Speicher den oberen Ausgang.
+- **Warmwasser** (`layout.valve_upper: hot-tank`) oder **Puffer**
+  (`layout.valve_upper: buffer-tank`) legt den oberen Ausgang fest. Der andere
+  Speicher wird unten angeschlossen. **Auto** entfernt die Vorgabe.
+
+Die Stellungsanzeige und der animierte Durchfluss folgen der Zuordnung.
+Die Einstellung betrifft nur das Schema. Die Ventilsteuerung bleibt unverändert.
+Wegpunkte und fixierte Abschnitte bleiben ihrem Zielspeicher zugeordnet.
+Verhindert eine Fixierung den Wechsel, zeigt der Editor den Konflikt an.
 
 Beim Absenken der Wärmepumpe prüft der Editor, auf welcher Seite des Rücklaufventils
 der FM-Rücklauf Platz hat. Er berücksichtigt die Heizstäbe und den Platz für Bögen
@@ -468,8 +481,20 @@ connections. With `gemeinsam` the returns join at a tee in front of the heat pum
 return, at the nearest free place. In tight spaces the editor compares
 automatic layouts, favouring shorter runs, fewer bridges and fewer bends. It may
 move the legend aside and adjust the upper port spacing on a small hot tank with
-a heater. A manually positioned valve stays put. With the buffer above the
-hot-water tank, the valve's upper outlet feeds the buffer; the valve indicator follows.
+a heater. A manually positioned valve stays put. For separate tanks with a supply valve, **Upper valve outlet** selects
+the tank connected at the top of the valve in the diagram. Select the valve or
+either outgoing supply pipe in **Pipes** mode to change this setting.
+
+- **Auto** compares both assignments across all routes for side-by-side tanks.
+  For vertically separated tanks, the higher tank gets the upper outlet.
+- **Hot water** (`layout.valve_upper: hot-tank`) or **Buffer**
+  (`layout.valve_upper: buffer-tank`) pins the upper destination. The other
+  tank uses the lower outlet. **Auto** removes the override.
+
+The valve indicator and flow animation follow the assignment. The setting affects
+only the diagram and leaves valve control unchanged. Waypoints and locked segments
+stay with their destination tank. The editor reports a conflict if a lock prevents
+the change.
 
 When lowering the heat pump, the editor checks both sides of the return valve
 for a free module return path. It reserves space for heaters, bends and bridges.
