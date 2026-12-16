@@ -273,6 +273,121 @@
         !editor._preview._drawnModel.components.fm && clean());
       check('no editor overlay on dashboard', !card.shadowRoot.querySelector('[data-layout-guides],[data-layout-invalid],[data-layout-highlight]'));
     }
+    async function pipeInteractionTests(check) {
+      install(base('getrennt', { layout: { version: 2, components: { fm: { x: 380, y: 44 } } } }));
+      const control = cmd => editor.shadowRoot.querySelector(`[data-cmd="${cmd}"]`);
+      const action = cmd => editor.shadowRoot.querySelector(`[data-pipe-action="${cmd}"]`);
+      const mode = value => { const input = editor.shadowRoot.querySelector('[data-layout-mode]'); input.value = value; input.dispatchEvent(new Event('change', { bubbles: true })); };
+      const selectPipe = value => { const input = editor.shadowRoot.querySelector('[data-pipe-select]'); input.value = value; input.dispatchEvent(new Event('change', { bubbles: true })); };
+      const routes = () => config.layout?.routes?.connections || {};
+      const snapshot = () => JSON.stringify(config.layout ?? null);
+      const paths = () => editor._preview.shadowRoot;
+      const gesture = async (target, dx, dy, end = 'pointerup') => {
+        if (!target) return false;
+        const preview = editor._preview, svg = preview.shadowRoot.querySelector('svg'), matrix = svg.getScreenCTM();
+        const x = Number(target.getAttribute('cx')), y = Number(target.getAttribute('cy'));
+        const send = (destination, type, px, py) => { const p = new DOMPoint(px, py).matrixTransform(matrix); destination.dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true, pointerId: 31, isPrimary: true, button: 0, shiftKey: true, clientX: p.x, clientY: p.y })); };
+        send(target, 'pointerdown', x, y);
+        send(preview, 'pointermove', x + dx, y + dy); await nextFrame();
+        if (end === 'escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        else send(preview, end, x + dx, y + dy);
+        await nextFrame(); return true;
+      };
+      const zoom = Number(new URLSearchParams(location.search).get('testZoom') || 100);
+      for (let i=0; i<6 && editor._zoom*100!==zoom; i++) control(zoom>100?'zoom-in':'zoom-out').click();
+      const frame = paths().getElementById('c');
+      frame.scrollLeft = 57; frame.scrollTop = 31;
+      mode('pipes'); selectPipe('fm-return');
+      check('pipe mode exposes FM return and supply', [...editor.shadowRoot.querySelector('[data-pipe-select]').options].some(o => o.value === 'fm-return') && [...editor.shadowRoot.querySelector('[data-pipe-select]').options].some(o => o.value === 'fm-supply'));
+      check('pipe hit paths stay in preview only', !!paths().querySelector('[data-pipe-hit]') && !card.shadowRoot.querySelector('[data-pipe-hit],[data-pipe-point],[data-pipe-segment]'));
+      const initial = snapshot(), grip = () => paths().querySelector('[data-pipe-segment]');
+      check('FM return exposes a segment handle', !!grip());
+      await gesture(grip(), 0, -10);
+      const first = snapshot();
+      const firstRule = routes()['fm-return']?.constraints[0];
+      check('zoomed segment moves perpendicularly by 10 SVG units', firstRule?.from.x===352 && firstRule.from.y===110 &&
+        firstRule.to.x===224 && firstRule.to.y===110 && editor._undo.length===1, first);
+      check('segment gesture saves one return constraint', first !== initial && routes()['fm-return']?.constraints?.some(c => c.kind === 'segment'), first);
+      control('undo').click(); check('pipe gesture undo restores original layout', snapshot() === initial, snapshot());
+      control('redo').click(); check('pipe gesture redo restores constraint', snapshot() === first, snapshot());
+      const beforeCancel = snapshot();
+      await gesture(grip(), 0, -10, 'pointercancel');
+      check('pipe pointercancel discards draft', snapshot() === beforeCancel);
+      await gesture(grip(), 0, -10, 'escape');
+      check('pipe Escape discards draft', snapshot() === beforeCancel);
+      selectPipe('fm-supply'); action('add').click();
+      check('second pipe can receive a waypoint', routes()['fm-supply']?.constraints?.some(c => c.kind === 'point') && !!routes()['fm-return'], snapshot());
+      const point = () => routes()['fm-supply']?.constraints?.[0];
+      const px = point()?.x, py = point()?.y;
+      await gesture(paths().querySelector('[data-pipe-point]'),-10,0);
+      check('point grip moves ten units',point()?.x===px-10 && point()?.y===py,snapshot());
+      editor.shadowRoot.querySelector('[data-pipe-constraint]').dispatchEvent(
+        new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true}));
+      check('keyboard fine movement adjusts a waypoint by one unit',point()?.x===px-9,snapshot());
+      const stable = snapshot();
+      await gesture(paths().querySelector('[data-pipe-point]'),-150,0);
+      check('invalid waypoint never overwrites the last valid route',snapshot()===stable &&
+        editor._layoutStatus.textContent.includes('fm-supply'),editor._layoutStatus.textContent);
+      const both = snapshot(), saved = JSON.parse(JSON.stringify(config));
+      install(saved); mode('pipes'); selectPipe('fm-supply');
+      check('both manual pipes survive reload', snapshot() === both && !!paths().querySelector('[data-pipe-point]'), snapshot());
+      action('reset').click();
+      check('per-pipe reset preserves other pipe and component position', !routes()['fm-supply'] && !!routes()['fm-return'] && config.layout?.components?.fm?.x === 380 && config.layout?.components?.fm?.y === 44, snapshot());
+      control('undo').click(); check('undo restores the reset pipe', snapshot() === both, snapshot());
+      control('redo').click(); check('redo resets only the selected pipe', !routes()['fm-supply'] && !!routes()['fm-return'], snapshot());
+      selectPipe('fm-return');
+      const beforeMode = snapshot(); mode('devices');
+      check('device mode removes pipe handles and retains routes', !paths().querySelector('[data-pipe-overlay]') && snapshot() === beforeMode);
+      mode('pipes'); selectPipe('fm-return');
+      control('zoom-in').click(); control('zoom-in').click();
+      const scroller = editor._preview.shadowRoot.getElementById('c'); scroller.scrollLeft = 57; scroller.scrollTop = 31;
+      const zoomed = snapshot();
+      await gesture(grip(), 0, -10, 'pointercancel');
+      check('cancel while zoomed and scrolled preserves route', snapshot() === zoomed);
+      control('reset').click(); check('global reset removes routes and component position', !config.layout, snapshot());
+      install(base('getrennt', { layout: { version: 2, components: { fm: { x: 380, y: 44 } } } }));
+      mode('pipes'); selectPipe('fm-return');
+      await gesture(grip(), 0, 0);
+      action('lock').click();
+      check('lock saves selected segment', routes()['fm-return']?.constraints?.some(c => c.kind === 'segment'), snapshot());
+      action('remove').click();
+      check('removing locked segment releases it', !routes()['fm-return']?.constraints?.some(c => c.kind === 'segment'), snapshot());
+      install(base('getrennt'));
+      mode('pipes'); selectPipe('fm-return');
+      check('opening the pipe editor requires no saved device position', !!grip() && !config.layout);
+      action('add').click();
+      check('a route-only layout draws the exact hit path in the card', !!routes()['fm-return'] &&
+        paths().querySelector('[data-pipe-hit="fm-return"]')?.getAttribute('d')===card._drawnModel.layoutRoutes?.['fm-return']?.path);
+      mode('devices');
+      const beforePort = JSON.stringify(config.layout?.routes);
+      editor._layoutSet(editor._layoutWithPorts(['fm.return'],'left'));
+      check('changing port settings preserves constraints', !!beforePort && JSON.stringify(config.layout?.routes)===beforePort);
+      const orphaned = JSON.parse(JSON.stringify(saved));
+      orphaned.layout.routes.connections['hk-return'] = {constraints:[{kind:'point',x:200,y:480}]};
+      install(orphaned); mode('pipes');
+      check('a deleted heating connection is identified without data loss', editor._layoutStatus.textContent.includes('hk-return') &&
+        snapshot()===JSON.stringify(orphaned.layout),editor._layoutStatus.textContent);
+      action('reset').click();
+      check('resetting the orphan restores the other two routes', snapshot()===both && card._layoutResult?.status==='applied', snapshot());
+      control('undo').click();
+      check('undo restores the original orphan for correction', snapshot()===JSON.stringify(orphaned.layout));
+      control('redo').click();
+      check('redo reapplies the targeted repair',snapshot()===both);
+      selectPipe('fm-return');
+      const hit = paths().querySelector('[data-pipe-hit="fm-supply"]');
+      hit?.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,composed:true,pointerId:32,button:0}));
+      check('clicking the actual path selects the matching pipe',editor._pipeKey==='fm-supply');
+      const hash = snapshot();
+      editor.hass = {...hass,states:{...hass.states,'sensor.fm_temp':{state:'42'}}};
+      check('live updates preserve grips and configuration', !!paths().querySelector('[data-pipe-point]') && snapshot()===hash);
+      install(base('getrennt',{ layout:{version:2,components:{fm:{x:380,y:44}},routes:{
+        version:1,connections:{'fm-return':{constraints:[{kind:'point',x: null,y:15}]}}}} }));
+      mode('pipes');
+      check('invalid saved waypoint identifies the affected pipe', editor._layoutStatus.textContent.includes('fm-return'));
+      action('reset').click();
+      check('reset invalid input without losing the device position', !config.layout.routes && config.layout.components.fm.x===380);
+
+    }
     async function selftest() {
       const out = [], check = (name, ok, detail = '') => { out.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' ' + detail : ''}`); document.getElementById('result').textContent = 'PROGRESS ' + out.join(' | '); };
       install(base('getrennt'));
@@ -393,6 +508,7 @@
         check(typ + ' moves domestic ports', card._drawnModel.components['domestic-boundary'].origin.x === 110 + config.layout?.components.tank?.x - 72, layout());
       }
       await interactionTests(check);
+      await pipeInteractionTests(check);
       document.getElementById('result').textContent = 'RESULT ' + out.join(' | ');
     }
     // ?zoom=<steps> clicks + (positive) or − (negative) (for screenshots).

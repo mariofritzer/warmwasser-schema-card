@@ -5,7 +5,7 @@ const { pathToFileURL } = require('node:url');
 const { resolve } = require('node:path');
 const { scenarios } = require('./legacy-render.cjs');
 
-async function measure({ scenario, repeats, exact }) {
+async function measure({ scenario, repeats, exact, manual }) {
   Object.assign(hass.states, scenario.states);
   const { heizkreise, ...large } = scenario.config;
   large.layout_editor_beta = true;
@@ -15,6 +15,12 @@ async function measure({ scenario, repeats, exact }) {
   })) };
   large.layout = { version: 2, components: {
     'additional-heat': { x: -200, y: 20 }, 'solar-collector': { x: -420, y: 40 }, manifolds: { x: 130, y: 920 }
+  }};
+  // Keep the movement and device set identical, but constrain two independent
+  // pipes on the large fixture. The FM and WP cases remain untouched controls.
+  if (manual) large.layout.routes = { version:1, connections:{
+    'fm-return': {constraints:[{kind:'point',x:228,y:230}]},
+    'solar-return-tank': {constraints:[{kind:'point',x:10,y:520}]}
   }};
   const wp = base('getrennt', { ...source('sole'), layout: { version: 2, components: { wp: { x: 330, y: 155 } } } });
   let metrics;
@@ -83,7 +89,8 @@ async function measure({ scenario, repeats, exact }) {
     const scenario = scenarios().find(s => s.name === 'full-system-schicht');
     const repeats = Number(process.argv[2] || 5);
     const exact = process.argv.includes('--exact');
-    const rows = await page.evaluate(measure, { scenario, repeats, exact });
-    console.log(JSON.stringify({ browser: browser.version(), repeats, exact, rows }));
+    const manual = process.argv.includes('--manual');
+    const rows = await page.evaluate(measure, { scenario, repeats, exact, manual });
+    console.log(JSON.stringify({ browser: browser.version(), repeats, exact, manual, rows }));
   } finally { await browser.close(); }
 })().catch(err => { console.error(err); process.exitCode = 1; });

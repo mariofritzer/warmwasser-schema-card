@@ -750,7 +750,7 @@ const LAYOUT_LABELS = {
 };
 // Typo guard. Allow temporary positions far outside the drawing.
 const LAYOUT_LIMIT = 5000;
-const LAYOUT_NOTICE_CODES = ['duplicate-id', 'legacy-version', 'unsupported-version', 'invalid-layout', 'unknown-id', 'unknown-port', 'invalid-position', 'invalid-mode', 'invalid-side', 'out-of-range'];
+const LAYOUT_NOTICE_CODES = ['duplicate-id', 'legacy-version', 'unsupported-version', 'invalid-routes', 'route-version', 'unknown-route', 'invalid-constraint', 'route-conflict', 'invalid-layout', 'unknown-id', 'unknown-port', 'invalid-position', 'invalid-mode', 'invalid-side', 'out-of-range'];
 const vectors = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] };
 const dist = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 const fmRouteIds = model => model.components.fm ? ['fm-supply', 'fm-return'] : [];
@@ -764,12 +764,107 @@ function layoutKeys(c, model) {
 }
 function layoutComponentIds(c, key) { return key === 'tanks' ? ['hot-tank', 'buffer-tank'] : [key]; }
 const layoutObject = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+// Only complete, externally compiled paths have editable centerlines.
+// Pump internals, manifold rails and per-slot symbols move with their owner.
+function manualPipeKey(model, id) {
+  if (!model || !Object.hasOwn(model.connections, id)) return null;
+  const edge = model.connections[id];
+  return edge.routingPolicy === 'external' || primaryRouteIds(model).includes(id) ||
+    id === 'separator-supply' || id === 'separator-return' ? edge.layoutId || id : null;
+}
+
+function manualPipeAnchors(model, id) {
+  const edge = model.connections[id];
+  return [edge.from, ...edge.via, edge.to];
+}
+
+// Distance along the unrounded centerline, including collinear interior points.
+function manualPipeOffset(points, p) {
+  let offset = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i-1], b = points[i];
+    if (dist(a,p) + dist(p,b) === dist(a,b)) return offset + dist(a,p);
+    offset += dist(a,b);
+  }
+  return -1;
+}
+
+function manualPipeSection(model, id, points, point) {
+  const offset = manualPipeOffset(points, point);
+  return model.connections[id].via.filter(ref => {
+    const at = manualPipeOffset(points, model.junctions[ref]);
+    return at >= 0 && at < offset;
+  }).length;
+}
+
+// In pipe mode only, render the routed version of an untouched legacy card.
+// The preview is private to the editor. Nothing is written to the HA config.
+function manualPipePreview(card) {
+  if (!card?._cfg || !card._baseModel) return null;
+  if (!card._layout || card._layout.status === 'none') {
+    const c = { ...card._cfg, layout:card._cfg.layout || {version:2} };
+    const result = layoutDiagramModel(c, card._baseModel, true);
+    if (result.status !== 'applied') return null;
+    card._layout = result;
+    card._key = null;
+    card._update();
+  }
+  return card._drawnModel?.layoutRoutes ? card._drawnModel : null;
+}
+
+const MANUAL_ROUTE_LIMIT = 12;
+function parseManualRoutes(saved, model) {
+  const fail = (code, route, index) => ({ status:'invalid', code, detail:{route, index} });
+  const only = (v, keys) => layoutObject(v) && Object.keys(v).every(k => keys.includes(k));
+  if (!only(saved, ['version','connections']) || !layoutObject(saved.connections))
+    return fail('invalid-routes');
+  if (saved.version !== 1) return fail('route-version');
+  // Resolve only against current semantic keys, never against a list position.
+  const keys = new Map(), routes = {};
+  for (const id of Object.keys(model.connections)) {
+    const key = manualPipeKey(model, id);
+    if (!key) continue;
+    if (keys.has(key)) return fail('duplicate-id', key);
+    keys.set(key, id);
+  }
+  const coord = n => Number.isFinite(n) && Math.abs(n) <= LAYOUT_LIMIT && Number.isInteger(n * 2);
+  const point = p => only(p, ['x','y']) && coord(p.x) && coord(p.y);
+  for (const [key, entry] of Object.entries(saved.connections)) {
+    const id = keys.get(key);
+    if (!id) return fail('unknown-route', key.slice(0,100));
+    if (!only(entry, ['constraints','anchors']) || !Array.isArray(entry.constraints) ||
+        !entry.constraints.length || entry.constraints.length > MANUAL_ROUTE_LIMIT) return fail('invalid-routes', key);
+    const anchors = manualPipeAnchors(model,id);
+    if (entry.anchors !== undefined && (!Array.isArray(entry.anchors) || entry.anchors.length !== anchors.length ||
+        anchors.some((ref,i) => entry.anchors[i] !== ref))) return fail('unknown-route', key);
+    let section = 0, last;
+    for (const [i, rule] of entry.constraints.entries()) {
+      if (!layoutObject(rule)) return fail('invalid-constraint', key, i);
+      const n = rule.section === undefined ? 0 : rule.section;
+      if (!Number.isInteger(n) || n < section || n > anchors.length-2) return fail('invalid-constraint', key, i);
+      section = n;
+      if (rule.kind === 'point') {
+        if (!only(rule, ['kind','x','y','section']) || !coord(rule.x) || !coord(rule.y))
+          return fail('invalid-constraint', key, i);
+      } else if (rule.kind === 'segment') {
+        if (!only(rule, ['kind','from','to','section']) || !point(rule.from) || !point(rule.to) ||
+            (rule.from.x === rule.to.x) === (rule.from.y === rule.to.y)) return fail('invalid-constraint', key, i);
+      } else return fail('invalid-constraint', key, i);
+      if (last && !dist(last, rule.from || rule) && (!rule.from || !entry.constraints[i-1].to))
+        return fail('invalid-constraint', key, i);
+      last = rule.to || rule;
+    }
+    routes[id] = entry.constraints;
+  }
+  return {routes};
+}
+
 function parseLayout(c, model) {
   const layout = c.layout, fail = (status, code) => ({ status, code });
   if (!layoutObject(layout)) return fail('invalid', 'invalid-layout');
   if (layout.version === 1) return fail('invalid', 'legacy-version');
   if (layout.version !== 2) return fail('invalid', 'unsupported-version');
-  if (Object.keys(layout).some((k) => !['version', 'components', 'ports', 'locked'].includes(k))) return fail('invalid', 'invalid-layout');
+  if (Object.keys(layout).some((k) => !['version', 'components', 'ports', 'locked', 'routes'].includes(k))) return fail('invalid', 'invalid-layout');
   if (model.invalidListIds) return fail('invalid', 'duplicate-id');
   const movable = new Set(layoutKeys(c, model).flatMap((k) => layoutComponentIds(c, k)));
   const components = {}, ports = {};
@@ -808,6 +903,11 @@ function parseLayout(c, model) {
     if (!layoutObject(value) || !['auto', 'manual'].includes(value.mode)) return fail('invalid', 'invalid-mode');
     if (value.mode === 'manual' && !port.sides[value.side]) return fail('invalid', 'invalid-side');
     if (value.mode === 'manual') ports[ref] = value.side;
+  }
+  if (layout.routes !== undefined) {
+    const parsed = parseManualRoutes(layout.routes, model);
+    if (parsed.status) return parsed;
+    return { components, ports, routes:parsed.routes };
   }
   return { components, ports };
 }
@@ -868,7 +968,18 @@ function layoutViewBox(model, routes, legend, legionella = false) {
   const pad = 14;
   return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
 }
-function layoutNotice(code, de) {
+function layoutNotice(code, de, detail) {
+  const route = detail?.route || (de ? 'Rohrführung' : 'Pipe routing');
+  const label = Number.isInteger(detail?.index)
+    ? route + (de ? ' · Vorgabe ' : ' · constraint ') + (detail.index+1) : route;
+  if (code === 'route-version') return de ? 'Diese Version der Rohrführung wird nicht unterstützt.' : 'Unsupported pipe routing version.';
+  if (code === 'unknown-route') return de ? label + ' ist nicht mehr zugeordnet. Anschlüsse prüfen oder Leitung zurücksetzen.'
+    : label + ' no longer matches. Check the connections or reset this pipe.';
+  if (code === 'route-conflict') return de ? label + ' blockiert die Rohrführung. Vorgabe verschieben oder lösen.'
+    : label + ' blocks routing. Move or release this constraint.';
+  if (code === 'invalid-routes' || code === 'invalid-constraint') return de
+    ? label + ' ist ungültig. Koordinaten und Reihenfolge prüfen oder zurücksetzen.'
+    : label + ' is invalid. Check coordinates and order or reset.';
   const shown = de ? ' Die Standardansicht wird angezeigt.' : ' The standard diagram is shown.';
   if (code === 'duplicate-id') return (de ? 'Heizkreis- und Verteiler-IDs müssen eindeutig sein.' : 'Circuit and distributor IDs must be unique.') + shown;
   if (code === 'legacy-version') return (de ? 'Das gespeicherte Layout hat das alte Format (Version 1) und wird nicht mehr unterstützt. Im Editor „Zurücksetzen“ wählen und neu anordnen.' : 'The saved layout uses the old format (version 1), which is no longer supported. Choose “Reset” in the editor and arrange again.') + shown;
@@ -880,7 +991,7 @@ function layoutNotice(code, de) {
 // Compare a pipe to an independent length-only search. Keep the actual ports,
 // mandatory junctions and device clearances, but omit other pipes and plan guides.
 function layoutReferenceLength(endpoints, obstacles, length, clearance = 13) {
-  const { from, to, vias } = endpoints;
+  const { from, to, vias, fixedViaIndices } = endpoints;
   let lower = 0, prev = from;
   for (const p of vias) { lower += dist(prev, p); prev = p; }
   lower += dist(prev, to);
@@ -892,7 +1003,7 @@ function layoutReferenceLength(endpoints, obstacles, length, clearance = 13) {
   const top = Math.min(from.y, to.y) - pad, bottom = Math.max(from.y, to.y) + pad;
   const nearby = obstacles.filter(b => (b.owner != null && (b.owner === from.owner || b.owner === to.owner)) ||
     (b.x <= right && b.x + b.width >= left && b.y <= bottom && b.y + b.height >= top));
-  const result = routeOrthogonalConnection({ from, to, vias, obstacles:nearby, clearance, lead:16, astar:true }, length);
+  const result = routeOrthogonalConnection({ from, to, vias, fixedViaIndices, obstacles:nearby, clearance, lead:16, astar:true }, length);
   // A validated branch may use a shorter lead than the general search grid
   // allows. Never penalize it for the absence of an independent alternative.
   return Math.min(length, result.length ?? length);
@@ -928,7 +1039,10 @@ function layoutBatchCost(model, routes, geometry) {
     const edge = model.connections[id], from = resolve(edge.from), to = resolve(edge.to);
     from.direction = edge.startDirection || from.direction || direction(points[0], points[1]);
     to.direction = edge.endDirection || to.direction || direction(points.at(-1), points.at(-2));
-    const endpoints = { from, to, vias: edge.via.map(resolve) };
+    const requiredVias = edge.via.map(resolve);
+    const constraints = model.manualRoutes?.[id];
+    const endpoints = constraints ? {from, to, ...manualPipeVias(constraints, requiredVias)}
+      : {from, to, vias:requiredVias};
     if (/^(hk|solar|separator)-/.test(id)) {
       // Branches are compiled with the heating bodies and five-unit half stroke.
       branchObstacles ??= [...obstacles, ...(model.heatingAreas || [])];
@@ -970,7 +1084,32 @@ function compileLayoutBranches(model, routes) {
     }
     return true;
   };
+  // Keep the existing branch when it already satisfies the requested geometry.
+  // Otherwise search between its real ports, with the same owners as clear().
+  let branchBoxes;
+  const branchPath = (id, points, constraints) => {
+    const edge = edges[id];
+    const port = (ref, p, q, direction) => {
+      const [key, name] = ref.split('.');
+      return { x:p.x, y:p.y, owner:owner(ref), direction:direction || parts[key]?.ports[name]?.direction ||
+        (p.x === q.x ? (q.y < p.y ? 'top' : 'bottom') : (q.x < p.x ? 'left' : 'right')) };
+    };
+    const from = port(edge.from, points[0], points[1], edge.startDirection);
+    const to = port(edge.to, points.at(-1), points.at(-2), edge.endDirection);
+    branchBoxes ??= obstacles.map((b,i) => ({...b, owner:obstacleOwners[i]}));
+    const request = { from, to, ...manualPipeVias(constraints, edge.via.map(at)),
+      obstacles:branchBoxes, clearance:5, astar:true };
+    for (const lead of [16, 6]) {
+      const routed = routeOrthogonalConnection({...request, lead});
+      if (routed.status !== 'routed' || !manualRouteMatches(routed.points, constraints)) continue;
+      normalizeDirectedPolyline(routed.points, []);
+      if (clear({id, points:routed.points})) return routed.points;
+    }
+    return null;
+  };
   const compile = radius => {
+    const invalid = batch.find(r => r.conflict !== undefined);
+    if (invalid) return {status:'failed', code:'route-conflict', connectionIds:[invalid.id], index:invalid.conflict};
     const blocked = batch.find(r => !routes[r.id] && !clear(r));
     return blocked ? { status:'failed', code:'pipe-obstacle', connectionIds:[blocked.id] }
       : compilePipeRoutes(batch, {obstacles, radius});
@@ -980,6 +1119,15 @@ function compileLayoutBranches(model, routes) {
     const nodes = [edge.from, ...edge.via, edge.to].map(ref => ({ref, x:at(ref).x, y:at(ref).y}));
     points = points.map(({x,y}) => ({x,y})).filter((p,i,a) => !i || p.x!==a[i-1].x || p.y!==a[i-1].y);
     normalizeDirectedPolyline(points, []);
+    const constraints = model.manualRoutes?.[id];
+    if (constraints && !routes[id] && !manualRouteMatches(points, constraints)) {
+      const replacement = branchPath(id, points, constraints);
+      if (!replacement) {
+        batch.push({id, conflict:manualRouteConflictIndex(points, constraints)});
+        return;
+      }
+      points = replacement;
+    }
     batch.push({id, points, nodes, role:id.includes('supply') ? 'supply' : 'neutral'});
   };
   if (parts['solar-collector']) {
@@ -988,7 +1136,11 @@ function compileLayoutBranches(model, routes) {
     const c = at(edges[id].from), d = at(edges[id].to);
     const bottom = Math.max(b.y+30, d.y+24, a.y+24, parts['additional-heat'] ? parts['additional-heat'].origin.y+436 : 0);
     const right = a.x > b.x;
-    const u = bottom + (right ? 24 : 0), v = bottom + (right ? 0 : 24);
+    // Leave the outer solar lane free to follow a deliberately lowered inner
+    // run. Both lanes are still checked against the entire branch batch.
+    const inner = model.manualRoutes?.[right ? id : 'solar-supply'];
+    const outer = inner ? Math.max(bottom, ...inner.flatMap(c => c.from ? [c.from.y,c.to.y] : [c.y])) + 24 : bottom + 24;
+    const u = right ? outer : bottom, v = right ? bottom : outer;
     add('solar-supply',[a,{x:a.x,y:u},{x:b.x,y:u},b]);
     add(id,[c,{x:c.x,y:v},{x:d.x,y:v},d]);
   }
@@ -1040,10 +1192,21 @@ function primaryRouteIds(model) {
     ...(model.connections['source-in'] ? ['source-in', 'source-out'] : [])];
 }
 
-function layoutDiagramModel(c, base = diagramModel(c)) {
+// A tee or meter can be placed after routing. Check section membership on
+// the final centerline so a constraint cannot migrate across that junction.
+function manualSectionConflict(points, junctions, constraints) {
+  const limits = [0, ...junctions.map(j => manualPipeOffset(points,j)), Infinity];
+  return constraints.findIndex(c => {
+    const i = c.section || 0;
+    return i + 1 >= limits.length || manualPipeOffset(points,c.from || c) < limits[i] ||
+      manualPipeOffset(points,c.to || c) > limits[i+1];
+  });
+}
+
+function layoutDiagramModel(c, base = diagramModel(c), force = false) {
   const parsed = parseLayout(c, base);
   if (parsed.status) return parsed;
-  if (!Object.keys(parsed.components).length && !Object.keys(parsed.ports).length) return { status: 'none' };
+  if (!force && !Object.keys(parsed.components).length && !Object.keys(parsed.ports).length && !Object.keys(parsed.routes || {}).length) return { status: 'none' };
   // Prefer facing ports. Try mirrored variants where positions overlap.
   let best = null, failure = null, detail = null;
   const routingIds = primaryRouteIds(base);
@@ -1059,14 +1222,23 @@ function layoutDiagramModel(c, base = diagramModel(c)) {
     if (Object.values(routes).every(r => r.status === 'routed') && (model.components.manifolds || model.components['solar-collector'])) {
       const joined = compileLayoutBranches(model, routes);
       if (joined.status !== 'routed') {
-        if (!failure) { failure = joined.code; detail = { related: joined.connectionIds }; }
+        const route = joined.connectionIds?.find(id => parsed.routes?.[id]);
+        if (route) { failure = 'route-conflict'; detail = {route, index:joined.index}; }
+        else if (!failure) { failure = joined.code; detail = { related: joined.connectionIds }; }
         return;
       }
       for (const [id, route] of Object.entries(joined.routes))
         routes[id] = { ...route, status:'routed', paintOrder:joined.paintOrder.indexOf(id) };
     }
     const bad = Object.values(routes).find((r) => r.status !== 'routed');
-    if (bad) { failure ??= bad.code || bad.reason; detail ??= { route: Object.keys(routes).find(id => routes[id] === bad), related: bad.connectionIds }; return; }
+    if (bad) {
+      if (!failure || bad.code === 'route-conflict') {
+        failure = bad.code || bad.reason;
+        const route = Object.keys(routes).find(id => routes[id] === bad);
+        detail = bad.code === 'route-conflict' ? {route, index:bad.constraintIndex} : {route, related:bad.connectionIds};
+      }
+      return;
+    }
     if (meter) {
       const pipe = routes['wp-upper-supply'], points = pipe.points.slice();
       normalizeDirectedPolyline(points, []);
@@ -1078,6 +1250,8 @@ function layoutDiagramModel(c, base = diagramModel(c)) {
         for (let n = 22; n <= length-22; n += 5) {
           meter.origin.x = a.x + Math.sign(b.x-a.x)*n - 6; meter.origin.y = a.y + Math.sign(b.y-a.y)*n - 6;
           if (pipe.crossings.some(k => Math.hypot(k.point.x-j.x,k.point.y-j.y)<20)) continue;
+          const constraints = parsed.routes?.['wp-upper-supply'];
+          if (constraints && manualSectionConflict(points, [j], constraints) >= 0) continue;
           // Reserve the entire value and unit independently of the live reading.
           const positions = a.x === b.x ? [[-60,-5],[12,-5]] : [[-24,-22],[-24,12]];
           for (const [dx,dy] of positions) {
@@ -1097,6 +1271,12 @@ function layoutDiagramModel(c, base = diagramModel(c)) {
       }
       if (!placed) { failure ??= 'meter-clearance'; return; }
       model.connections['wp-upper-supply'].via.push(j.id);
+    }
+    if (parsed.routes) for (const [route, constraints] of Object.entries(parsed.routes)) {
+      const points = routes[route]?.points;
+      let index = points ? manualRouteConflictIndex(points, constraints) : 0;
+      if (index < 0) index = manualSectionConflict(points, model.connections[route].via.map(geometry.resolve), constraints);
+      if (index >= 0) { failure = 'route-conflict'; detail = {route,index}; return; }
     }
     const cost = layoutBatchCost(model, routes, geometry);
     model.layoutRoutes = routes;   // reused by the renderer
@@ -1132,6 +1312,10 @@ function layoutDiagramModel(c, base = diagramModel(c)) {
   if (fmFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft }));
   if (wpFlip) evaluate(layoutVariant(c, parsed, { wp: !preferred.wpLeft }));
   if (fmFlip && wpFlip) evaluate(layoutVariant(c, parsed, { fm: !preferred.fmLeft, wp: !preferred.wpLeft }));
+  if (!best && failure !== 'collision' && failure !== 'route-conflict' && Object.keys(parsed.routes || {}).length) {
+    const route = detail?.related?.find(id => parsed.routes[id]) || Object.keys(parsed.routes)[0];
+    return { status:'unsupported', code:'route-conflict', detail:{route, related:detail?.related} };
+  }
   return best ? { status: 'applied', model: best.model } : { status: 'unsupported', code: failure, ...(detail ? { detail } : {}) };
 }
 function layoutVariant(c, parsed, flip) {
@@ -1163,6 +1347,7 @@ function layoutVariant(c, parsed, flip) {
     if (flip.plan) Object.assign(valve.origin, flip.plan.valve);
   }
   model.layoutRouting = true;
+  model.manualRoutes = parsed.routes || {};
   const rail = model.components.manifolds;
   if (rail) {
     for (const part of Object.values(model.components)) {
@@ -1723,6 +1908,14 @@ function routeOrthogonalConnection(request, validatedLength) {
   for (let k = target.length - 2; k >= 0; k--) rest[k] = rest[k + 1] + Math.abs(anchors[k].x - anchors[k + 1].x) + Math.abs(anchors[k].y - anchors[k + 1].y);
   const estimate = request.astar ? (x, y, stage) => stage >= target.length ? 0 : Math.abs(X[x] - anchors[stage].x) + Math.abs(Y[y] - anchors[stage].y) + rest[stage] : () => 0;
   const sx = target[0][0], sy = target[0][1], initialStage = advance(sx, sy, 1);
+  // Target stages include the start escape ahead of the ordered via array.
+  // Until a locked segment ends, only steps in its original direction are legal.
+  const fixed = [];
+  for (const i of request.fixedViaIndices || []) {
+    const a = vias[i-1], b = vias[i];
+    if (!a || !b || (a.x === b.x) === (a.y === b.y)) return fail('invalid-input','Invalid fixed segment.');
+    fixed[i+1] = a.x === b.x ? (b.y > a.y ? 'bottom' : 'top') : (b.x > a.x ? 'right' : 'left');
+  }
   const initialKey = key(sx, sy, request.from.direction, initialStage);
   const distance = new Float64Array(NX * NY * 4 * S).fill(Infinity), previous = new Int32Array(NX * NY * 4 * S).fill(-1);
   distance[initialKey] = 0;
@@ -1733,6 +1926,7 @@ function routeOrthogonalConnection(request, validatedLength) {
     if (distance[cur.key] !== cur.cost) continue;
     if (cur.stage === target.length && cur.x === target[target.length - 1][0] && cur.y === target[target.length - 1][1] && cur.direction !== request.to.direction) { finish = cur.key; break; }
     for (const direction of dirs) {
+      if (fixed[cur.stage] && direction !== fixed[cur.stage]) continue;
       if (direction === opposite[cur.direction]) continue;
       const [dx, dy] = vectors[direction], x = cur.x + dx, y = cur.y + dy;
       if (x < 0 || x >= NX || y < 0 || y >= NY) continue;
@@ -1960,6 +2154,36 @@ function routingGeometry(model, ids) {
   return { resolve, obstacles };
 }
 
+function manualPipeVias(constraints, requiredVias) {
+  const vias = [], fixedViaIndices = [];
+  for (let section = 0; section <= requiredVias.length; section++) {
+    for (const constraint of constraints.filter(c => Math.min(c.section || 0, requiredVias.length) === section)) {
+      if (constraint.kind === 'point') vias.push(constraint);
+      else { vias.push(constraint.from, constraint.to); fixedViaIndices.push(vias.length - 1); }
+    }
+    if (requiredVias[section]) vias.push(requiredVias[section]);
+  }
+  return { vias, fixedViaIndices };
+}
+
+function manualRouteConflictIndex(points, constraints) {
+  let cursor = 0;
+  for (let i = 0; i < constraints.length; i++) {
+    const c = constraints[i], start = manualPipeOffset(points, c.kind === 'point' ? c : c.from);
+    if (start < cursor) return i;
+    if (c.kind === 'point') cursor = start;
+    else {
+      const end = manualPipeOffset(points, c.to);
+      if (end < 0 || end - start !== dist(c.from, c.to)) return i;
+      cursor = end;
+    }
+  }
+  return -1;
+}
+function manualRouteMatches(points, constraints) {
+  return manualRouteConflictIndex(points, constraints) < 0;
+}
+
 function routeDiagramConnections(model, ids, options = {}, geometry) {
   const result = {}, candidates = [];
   const primary = [...fmRouteIds(model), ...wpPrimaryIds(model)];
@@ -1987,9 +2211,20 @@ function routeDiagramConnections(model, ids, options = {}, geometry) {
     const displacedSource = sourceIds.includes(id) && resolved[0].x !== resolved.at(-1).x;
     const requiredVias = resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y }));
     const guides = model.layoutGuides?.[id] || [];
-    const vias = [...guides, ...requiredVias.filter(v => !guides.some(g => g.x === v.x && g.y === v.y))];
-    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: !!model.layoutGuides && !displacedSource,
-      vias, obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
+    const constraints = model.manualRoutes?.[id] || [];
+    const {vias, fixedViaIndices} = constraints.length ? manualPipeVias(constraints, requiredVias)
+      : {vias:[...guides, ...requiredVias.filter(v => !guides.some(g => g.x === v.x && g.y === v.y))]};
+    const routed = routeOrthogonalConnection({ from: resolved[0], to: resolved.at(-1), guided: !!model.layoutGuides && !displacedSource && !constraints.length,
+      vias, fixedViaIndices, obstacles, clearance:13, lead:16, ...(model.layoutRouting ? { astar: true } : {}) });
+    if (constraints.length && (routed.status !== 'routed' || !manualRouteMatches(routed.points, constraints))) {
+      let index = routed.status === 'routed' ? manualRouteConflictIndex(routed.points, constraints) : 0;
+      if (routed.status !== 'routed') for (let n = 1; n <= constraints.length; n++) {
+        const prefix = manualPipeVias(constraints.slice(0, n), requiredVias);
+        const probe = routeOrthogonalConnection({ from:resolved[0], to:resolved.at(-1), ...prefix, obstacles, clearance:13, lead:16, astar:true });
+        if (probe.status !== 'routed') { index = n - 1; break; }
+      }
+      return { [id]: { status:'unsupported', code:'route-conflict', constraintIndex:index } };
+    }
     if (routed.status !== 'routed') {
       // A blocked port invalidates the whole layout batch.
       if (model.layoutRouting) return Object.fromEntries(ids.map(key => [key, routed]));
@@ -1999,14 +2234,14 @@ function routeDiagramConnections(model, ids, options = {}, geometry) {
     const role = resolved[0].role === 'supply' && resolved.at(-1).role === 'supply' ? 'supply' : 'neutral';
     const nodes = resolved.map(p => ({ ref:p.ref, x:p.x, y:p.y }));
     // A crossing can lie on a straight escape lead or search waypoint.
-    if (model.layoutGuides) normalizeDirectedPolyline(routed.points, nodes);
+    if (model.layoutGuides || constraints.length) normalizeDirectedPolyline(routed.points, nodes);
     candidates.push({ id, role, points:routed.points, nodes,
-      ...(model.layoutRouting ? { endpoints: { from: resolved[0], to: resolved.at(-1), vias: resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })) } } : {}) });
+      ...(model.layoutRouting ? { endpoints: { from: resolved[0], to: resolved.at(-1), vias: constraints.length ? vias : resolved.slice(1,-1).map(p => ({ id:p.ref, x:p.x, y:p.y })), fixedViaIndices, manual:constraints.length > 0, constraints } } : {}) });
   }
   if (candidates.length) {
     // Route displaced sources together before checking the full batch.
     const source = candidates.filter(c => sourceIds.includes(c.id));
-    if (model.layoutGuides && source.length === 2 && source.some(c => c.endpoints.from.x !== c.endpoints.to.x)) {
+    if (model.layoutGuides && source.length === 2 && !source.some(c => model.manualRoutes?.[c.id]?.length) && source.some(c => c.endpoints.from.x !== c.endpoints.to.x)) {
       const pair = sequentialLayoutRoutes(source, obstacles);
       if (pair) for (const c of source) c.points = pair.routes[c.id].points;
     }
@@ -2019,9 +2254,15 @@ function routeDiagramConnections(model, ids, options = {}, geometry) {
       if (compact.status === 'routed') compiled = compact;
     }
     // Retry overlapping independent routes with earlier pipes as obstacles.
-    if (compiled.status !== 'routed' && model.layoutRouting && !model.layoutGuides && candidates.length > 1 && candidates.length === ids.length) {
+    if (compiled.status !== 'routed' && model.layoutRouting && (!model.layoutGuides || Object.keys(model.manualRoutes || {}).length) && candidates.length > 1 && candidates.length === ids.length) {
       const retry = sequentialLayoutRoutes(candidates, obstacles);
       if (retry) compiled = retry;
+    }
+    if (compiled.status !== 'routed' && Object.keys(model.manualRoutes || {}).length) {
+      const id = compiled.connectionIds?.find(key => model.manualRoutes[key]?.length) || candidates.find(c => c.endpoints.manual)?.id;
+      if (!id) return Object.fromEntries(candidates.map(c => [c.id, { status:'failed', code:compiled.code, connectionIds:compiled.connectionIds }]));
+      return { [id]: { status:'unsupported', code:'route-conflict',
+        constraintIndex:model.manualRoutes[id].length===1 ? 0 : undefined } };
     }
     if (compiled.status === 'routed') for (const [id, route] of Object.entries(compiled.routes)) result[id] = { status:'routed', ...route, paintOrder:compiled.paintOrder.indexOf(id) };
     else for (const c of candidates) result[c.id] = { status:'failed', code:compiled.code, reason:compiled.reason,
@@ -2049,8 +2290,8 @@ function sequentialLayoutRoutes(candidates, obstacles) {
       const leads = others.flatMap((other) => [
         lead(other.endpoints.from, escapeLead(other.points[0], other.points[1]), crossing || other.endpoints.from.junction ? other.endpoints.from.owner : undefined),
         lead(other.endpoints.to, escapeLead(other.points.at(-1), other.points.at(-2)), crossing || other.endpoints.to.junction ? other.endpoints.to.owner : undefined)]);
-      const routed = routeOrthogonalConnection({ from, to, vias: candidate.endpoints.vias, obstacles: [...obstacles, ...extra, ...leads], crossable, clearance:13, lead:16, astar: true });
-      if (routed.status !== 'routed') return { failed: candidate.id };
+      const routed = routeOrthogonalConnection({ from, to, vias: candidate.endpoints.vias, fixedViaIndices:candidate.endpoints.fixedViaIndices, obstacles: [...obstacles, ...extra, ...leads], crossable, clearance:13, lead:16, astar: true });
+      if (routed.status !== 'routed' || (candidate.endpoints.manual && !manualRouteMatches(routed.points, candidate.endpoints.constraints))) return { failed: candidate.id };
       placed.push({ ...candidate, points: routed.points });
       const pts = routed.points;
       if (crossing) extra.push(segment(pts[0], pts[1], from.owner), segment(pts.at(-2), pts.at(-1), to.owner));
@@ -2068,7 +2309,7 @@ function sequentialLayoutRoutes(candidates, obstacles) {
   };
   // Prefer short routes without crossings.
   for (const crossing of [false, true]) {
-    let order = [...candidates].sort((a, b) => span(a) - span(b));
+    let order = [...candidates].sort((a, b) => Number(b.endpoints.manual) - Number(a.endpoints.manual) || span(a) - span(b));
     const seen = new Set();
     // Larger batches usually need bridges. Retry the failed route first.
     const limit = !crossing && candidates.length > 3 ? 1 : candidates.length + 1;
@@ -3240,7 +3481,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     let html = this._render();
     if (this._layoutResult && this._layoutResult.status !== 'none') {
       const de = sprache(this._cfg, this._hass) === 'de';
-      html += `<div class="layout-note" role="status">${esc(layoutNotice(this._layoutResult.code, de))}</div>`;
+      html += `<div class="layout-note" role="status">${esc(layoutNotice(this._layoutResult.code, de, this._layoutResult.detail))}</div>`;
     }
     return html;
   }
@@ -3567,7 +3808,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     this._hass = hass;
     if (this._forms) this._forms.forEach((f) => { f.hass = hass; });
     if (first && this._config) this._build();
-    else if (this._preview) { this._preview.hass = hass; this._layoutHighlight(); if (this._layoutVisual) this._layoutGuides(...this._layoutVisual); }
+    else if (this._preview) { this._preview.hass = hass; this._layoutHighlight(); if (this._layoutMode === 'pipes' && !this._cancelLayoutDrag) this._pipeControls(); if (this._layoutVisual) this._layoutGuides(...this._layoutVisual); }
   }
 
   _L() { return LBL[sprache(this._config, this._hass)]; }
@@ -3827,7 +4068,10 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   }
   _layoutSet(layout, record = true) {
     const candidate = this._layoutConfig(layout), result = this._layoutProbe(candidate);
-    if (layout && result.status !== 'applied' && result.status !== 'none') {
+    // An explicit repair can have an invalid saved predecessor in history.
+    // Undo must be able to restore it verbatim, including an orphaned pipe.
+    const restoring = !record && layout?.routes && ['route-conflict','invalid-constraint','unknown-route','invalid-routes','route-version'].includes(result.code);
+    if (!restoring && layout && result.status !== 'applied' && result.status !== 'none') {
       this._layoutPreview();
       this._layoutMessage(this._layoutReason(result.code, result.detail));
       return false;
@@ -3841,7 +4085,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       if (distributor?.anschluesse) this._config.verteiler = { ...distributor, anschluesse: assign(distributor.anschluesse) };
       else if (this._config.heizkreise) this._config.heizkreise = assign(this._config.heizkreise);
     }
-    this._layoutPreview(this._config, JSON.stringify(candidate) === JSON.stringify(this._config) ? result : null);
+    this._layoutPreview(this._config, !restoring && JSON.stringify(candidate) === JSON.stringify(this._config) ? result : null);
     this._fire();
     return true;
   }
@@ -3854,7 +4098,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     return code === 'collision' ? (de ? 'Bauteile würden sich überlappen. Letzte gültige Position bleibt.' : 'Components would overlap. The last valid position is kept.')
       : code === 'label-overflow' ? (de ? 'Ein Anzeigewert ist für diese Anordnung zu lang.' : 'A displayed value is too long for this arrangement.')
       : ['collision', 'label-overflow', 'unsupported-configuration'].includes(code) || !LAYOUT_NOTICE_CODES.includes(code) ? (de ? 'Kein freier Rohrweg gefunden. Letzte gültige Position bleibt.' : 'No clear pipe route found. The last valid position is kept.')
-      : layoutNotice(code, de);
+      : layoutNotice(code, de, detail);
   }
   _layoutMessage(text) { if (this._layoutStatus) this._layoutStatus.textContent = text; }
   // Zoom the preview inside a fixed scroll frame.
@@ -3889,8 +4133,8 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const layout = this._config.layout, current = layout?.version === 2 && layoutObject(layout) ? layout : {};
     const ports = { ...(layoutObject(current.ports) ? current.ports : {}) };
     for (const ref of refs) { if (side === 'auto') delete ports[ref]; else ports[ref] = { mode: 'manual', side }; }
-    const next = { version: 2, ...(layoutObject(current.components) && Object.keys(current.components).length ? { components: current.components } : {}),
-      ...(Object.keys(ports).length ? { ports } : {}), ...(current.locked?.length ? { locked: current.locked } : {}) };
+    const next = { ...current, version: 2, ports };
+    if (!Object.keys(ports).length) delete next.ports;
     return Object.keys(next).length > 1 ? next : null;
   }
   _layoutPortControls() {
@@ -3960,12 +4204,12 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       : probe.result && !['applied', 'none'].includes(probe.result.status) ? this._layoutReason(probe.result.code, probe.result.detail)
       : this._selected ? (() => { const o = this._layoutOrigin(layoutComponentIds(this._preview._cfg, this._selected)[0]); return `${select.selectedOptions[0]?.textContent}: x ${o.x}, y ${o.y}`; })()
       : (de ? 'Bauteil in der Vorschau ziehen oder auswählen.' : 'Drag a component in the preview or select it.');
-    this._layoutHighlight();
+    this._layoutHighlight(); this._pipeControls();
   }
   _layoutHighlight() {
     const svg = this._preview?.shadowRoot?.querySelector('svg'), model = this._preview?._drawnModel;
     svg?.querySelector('[data-layout-highlight]')?.remove();
-    if (!svg || !model || !this._selected) return;
+    if (!svg || !model || !this._selected || this._layoutMode === 'pipes') return;
     const ns = 'http://www.w3.org/2000/svg', g = document.createElementNS(ns, 'g');
     g.setAttribute('data-layout-highlight', ''); g.setAttribute('pointer-events', 'none');
     for (const id of this._layoutIds()) {
@@ -3987,6 +4231,260 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     }
     return null;
   }
+  _pipeLayout(constraints) {
+    const current = this._config.layout || {version:2}, key = this._pipeKey;
+    const saved = current.routes || {version:1}, connections = {...saved.connections};
+    if (constraints.length) {
+      const anchors = manualPipeAnchors(this._preview._baseModel, this._pipeEntry.id);
+      connections[key] = {anchors, constraints};
+    } else delete connections[key];
+    const next = {...current};
+    if (Object.keys(connections).length) next.routes = {...saved, connections};
+    else delete next.routes;
+    return Object.keys(next).length > 1 ? next : null;
+  }
+  _pipeConstraints() {
+    const rules = this._config.layout?.routes?.connections?.[this._pipeKey]?.constraints;
+    return Array.isArray(rules) ? rules : [];
+  }
+  // Divide each straight run at real junctions and user anchors. Reserve space
+  // for the automatic connection to each port, including on a straight pipe.
+  _pipeSegments(model, entry, rules = this._pipeConstraints()) {
+    const points = entry.route.points.slice();
+    normalizeDirectedPolyline(points, []);
+    const stops = model.connections[entry.id].via.map(ref => model.junctions[ref]);
+    const cuts = [...stops, ...rules.flatMap(c => c.from ? [c.from,c.to] : [c])];
+    const result = [];
+    for (let i=1; i<points.length; i++) {
+      const a = points[i-1], b = points[i], length = dist(a,b);
+      const dx = Math.sign(b.x-a.x), dy = Math.sign(b.y-a.y);
+      const at = n => ({x:a.x+dx*n, y:a.y+dy*n});
+      const offsets = [0, ...cuts.filter(p => dist(a,p)+dist(p,b) === length)
+        .map(p => dist(a,p)).sort((x,y) => x-y), length];
+      for (let j=1; j<offsets.length; j++) {
+        const lo = offsets[j-1], hi = offsets[j];
+        if (hi <= lo) continue;
+        const index = rules.findIndex(c => c.from && !dist(c.from,at(lo)) && !dist(c.to,at(hi)));
+        const trim = n => stops.some(p => !dist(at(n),p)) || (i===1 && !n) ||
+          (i===points.length-1 && n===length) ? 24 : 0;
+        const l = index < 0 ? lo+trim(lo) : lo, r = index < 0 ? hi-trim(hi) : hi;
+        if (index < 0 && r-l < 10) continue;
+        const from = at(l), to = at(r), center = at((l+r)/2);
+        // Keep edited coordinates representable even for fractional device geometry.
+        if (![from.x,from.y,to.x,to.y].every(n => Number.isInteger(n*2))) continue;
+        const section = manualPipeSection(model,entry.id,points,center);
+        const constraint = {kind:'segment',from,to,...(section ? {section} : {})};
+        const offset = manualPipeOffset(points,center);
+        const next = rules.findIndex(c => manualPipeOffset(points,c.from || c) > offset);
+        result.push({constraint, center, index, insert:next<0 ? rules.length : next});
+      }
+    }
+    return result;
+  }
+  _pipeSelect(key) {
+    this._pipeKey = key;
+    this._pipeIndex = this._pipePart = 0;
+    this._pipeControls();
+  }
+  _pipeControls() {
+    if (!this._pipeHost) return;
+    const host = this._pipeHost, de = this._layoutDe(), mode = this._layoutMode === 'pipes';
+    host.hidden = !mode;
+    for (const el of [this._componentSelect.parentElement,this._selectionHost,this._lockButton,
+        this._portControls,...this._moveButtons]) el.hidden = mode;
+    this._preview.shadowRoot?.querySelector('[data-pipe-overlay]')?.remove();
+    if (!mode) return;
+    const model = manualPipePreview(this._preview);
+    const entries = Object.entries(model?.layoutRoutes || {}).map(([id,route]) =>
+      ({id, route, key:manualPipeKey(model,id)})).filter(e => e.key);
+    const saved = this._config.layout?.routes?.connections;
+    const keys = new Set(entries.map(e => e.key));
+    if (layoutObject(saved)) for (const key of Object.keys(saved)) if (!keys.has(key)) entries.push({key});
+    const result = this._preview._layoutResult;
+    if (!entries.some(e => e.key === this._pipeKey)) {
+      this._pipeKey = result?.detail?.route || entries[0]?.key;
+      this._pipeIndex = this._pipePart = 0;
+    }
+    const fill = (selector, options, value) => {
+      const select = host.querySelector(selector);
+      select.replaceChildren(...options.map(([id,text]) => new Option(text,String(id))));
+      select.disabled = !options.length;
+      select.value = String(value);
+    };
+    const names = LAYOUT_LABELS[de ? 'de' : 'en'];
+    const label = ref => names[ref.split('.')[0]] || ref;
+    fill('[data-pipe-select]',entries.map(({key,id}) => {
+      const edge = model?.connections[id];
+      return [key,edge ? key+' · '+label(edge.from)+' → '+label(edge.to) : key];
+    }),this._pipeKey);
+    const entry = this._pipeEntry = entries.find(e => e.key === this._pipeKey);
+    const rules = this._pipeConstraints();
+    const parts = this._pipeParts = entry?.route ? this._pipeSegments(model,entry) : [];
+    this._pipePart = Math.max(0,Math.min(this._pipePart || 0,parts.length-1));
+    this._pipeIndex = Math.max(0,Math.min(this._pipeIndex || 0,rules.length-1));
+    const coords = p => '('+p.x+', '+p.y+')';
+    const segment = c => coords(c.from)+' → '+coords(c.to);
+    fill('[data-pipe-run]',parts.map((p,i) => [i,(p.index>=0?'◆ ':'')+segment(p.constraint)]),this._pipePart);
+    fill('[data-pipe-constraint]',rules.slice(0,MANUAL_ROUTE_LIMIT).map((c,i) => [i,(i+1)+' · '+
+      (c?.kind==='point' ? (de?'Wegpunkt ':'Waypoint ')+coords(c) :
+       c?.from && c?.to ? segment(c) : (de?'Ungültig':'Invalid'))]),this._pipeIndex);
+    const part = parts[this._pipePart];
+    for (const action of ['add','lock','remove','reset']) {
+      const button = host.querySelector('[data-pipe-action="'+action+'"]');
+      button.disabled = action==='reset' ? !saved || !Object.hasOwn(saved,this._pipeKey) :
+        action==='remove' ? !entry?.route || !rules.length :
+        !part || part.index>=0 || rules.length>=MANUAL_ROUTE_LIMIT;
+      if (action==='remove') button.textContent = rules[this._pipeIndex]?.kind==='segment'
+        ? (de?'Fixierung lösen':'Unlock segment') : (de?'Wegpunkt entfernen':'Remove waypoint');
+    }
+    if (!model) {
+      this._layoutMessage(result?.code ? layoutNotice(result.code,de,result.detail) :
+        de ? 'Keine gültige Rohrführung verfügbar.' : 'No valid pipe layout available.');
+      return;
+    }
+    this._layoutMessage(entry ? (de ? 'Leitung wählen und Griff ziehen. Dunkelblaue Griffe sind fixiert.' :
+      'Select a pipe and drag a handle. Dark blue handles are locked.') :
+      (de?'Keine bearbeitbare Leitung.':'No editable pipe.'));
+    this._pipeOverlay(entries);
+  }
+  _pipeOverlay(entries, parts = this._pipeParts, rules = this._pipeConstraints()) {
+    const svg = this._preview.shadowRoot?.querySelector('svg');
+    if (!svg) return;
+    svg.querySelector('[data-pipe-overlay]')?.remove();
+    const group = document.createElementNS(svg.namespaceURI,'g');
+    group.dataset.pipeOverlay = '';
+    const draw = (tag,attrs) => {
+      const el = document.createElementNS(svg.namespaceURI,tag);
+      for (const [k,v] of Object.entries(attrs)) el.setAttribute(k,v);
+      group.appendChild(el);
+      return el;
+    };
+    for (const {key,route} of entries) if (route) {
+      const selected = key===this._pipeKey;
+      const path = draw('path',{d:route.path,fill:'none',stroke:selected?'#21bdff':'transparent',
+        'stroke-opacity':selected ? .65 : 0,'stroke-width':12,'data-pipe-hit':key,cursor:'pointer'});
+      path.addEventListener('pointerdown',e => {
+        e.preventDefault(); e.stopPropagation();
+        this._pipeSelect(key);
+      });
+    }
+    const scale = Math.max(.1,Math.hypot(svg.getScreenCTM()?.a || 1,svg.getScreenCTM()?.b || 0));
+    const grip = (p,attrs,selected) => draw('circle',{cx:p.x,cy:p.y,r:Math.max(4,7/scale),
+      stroke:selected?'#ffcd58':'#fff','stroke-width':2/scale, ...attrs});
+    parts.forEach((part,i) => {
+      const c = part.constraint;
+      if (part.index>=0) draw('line',{x1:c.from.x,y1:c.from.y,x2:c.to.x,y2:c.to.y,
+        stroke:'#083c84','stroke-width':4,'pointer-events':'none'});
+      const handle = grip(part.center,{'data-pipe-segment':i,fill:part.index>=0?'#083c84':'#0398d4',
+        cursor:c.from.y===c.to.y?'ns-resize':'ew-resize'},i===this._pipePart);
+      handle.addEventListener('pointerdown',e => {
+        this._pipePart = i;
+        if (part.index>=0) this._pipeIndex = part.index;
+        this._pipeDrag(e,part);
+      });
+    });
+    rules.forEach((rule,index) => {
+      if (rule.kind!=='point') return;
+      const handle = grip(rule,{'data-pipe-point':index,fill:'#fff',stroke:'#0077ba',cursor:'move'},false);
+      handle.addEventListener('pointerdown',e => {
+        this._pipeIndex = index;
+        this._pipeDrag(e,{constraint:rule,index});
+      });
+    });
+    svg.appendChild(group);
+  }
+  _pipeEdit(part, dx, dy, point = false) {
+    const rules = this._pipeConstraints().slice(), c = part.constraint;
+    const moved = p => ({x:p.x+dx,y:p.y+dy});
+    let next;
+    if (point) next = {kind:'point',x:Math.round(2*part.center.x)/2,y:Math.round(2*part.center.y)/2,
+      ...(c.section ? {section:c.section} : {})};
+    else if (c.kind==='point') next = {...c,...moved(c)};
+    else {
+      if (c.from.y===c.to.y) dx=0; else dy=0;
+      next = {...c,from:moved(c.from),to:moved(c.to)};
+    }
+    const index = part.index<0 ? part.insert : part.index;
+    rules.splice(index,part.index<0 ? 0 : 1,next);
+    return {layout:this._pipeLayout(rules),index};
+  }
+  _pipeAction(action) {
+    const rules = this._pipeConstraints().slice();
+    if (action==='reset') return this._layoutSet(this._pipeLayout([]));
+    if (action==='remove') {
+      rules.splice(this._pipeIndex,1);
+      return this._layoutSet(this._pipeLayout(rules));
+    }
+    const part = this._pipeParts[this._pipePart];
+    if (!part || part.index>=0) return;
+    const edit = this._pipeEdit(part,0,0,action==='add');
+    this._pipeIndex = edit.index;
+    this._layoutSet(edit.layout);
+  }
+  _pipeDrag(ev,part) {
+    if (ev.button!==0 || this._cancelLayoutDrag) return;
+    ev.preventDefault(); ev.stopPropagation();
+    const preview = this._preview, svg = preview.shadowRoot.querySelector('svg');
+    const inverse = svg.getScreenCTM()?.inverse();
+    if (!inverse) return;
+    const local = e => new DOMPoint(e.clientX,e.clientY).matrixTransform(inverse);
+    const start = local(ev), pointer = ev.pointerId, c = part.constraint;
+    let frame, pending;
+    const editAt = e => {
+      const p = local(e), step = e.shiftKey || this._fine.checked ? 1 : 5;
+      const delta = d => Math.round(d/step)*step;
+      const dx = c.from && c.from.y===c.to.y ? 0 : delta(p.x-start.x);
+      const dy = c.from && c.from.x===c.to.x ? 0 : delta(p.y-start.y);
+      return dx || dy ? this._pipeEdit(part,dx,dy) : null;
+    };
+    const paint = () => {
+      frame = null;
+      const edit = editAt(pending);
+      if (!edit) { this._layoutPreview(); return; }
+      const config = this._layoutConfig(edit.layout), result = this._layoutProbe(config);
+      if (result.status==='applied') {
+        this._layoutPreview(config,result,true);
+        const route = result.card._drawnModel.layoutRoutes[this._pipeEntry.id];
+        if (route) {
+          const entry = {...this._pipeEntry,route}, rules = edit.layout.routes.connections[this._pipeKey].constraints;
+          this._pipeOverlay([entry],this._pipeSegments(result.card._drawnModel,entry,rules),rules);
+        }
+        this._layoutMessage(this._layoutDe()?'Vorschau · Loslassen zum Speichern':'Preview · Release to save');
+      } else {
+        this._layoutMessage(this._layoutReason(result.code,result.detail));
+        const active = preview.shadowRoot.querySelector('svg');
+        active.querySelector('[data-layout-invalid]')?.remove();
+        const rule = edit.layout.routes.connections[this._pipeKey].constraints[edit.index];
+        const node = document.createElementNS(active.namespaceURI,rule.from?'line':'circle');
+        const attrs = rule.from ? {x1:rule.from.x,y1:rule.from.y,x2:rule.to.x,y2:rule.to.y} : {cx:rule.x,cy:rule.y,r:8};
+        for (const [k,v] of Object.entries({...attrs,stroke:'#ff5353','stroke-width':5,
+          'data-layout-invalid':'','pointer-events':'none',fill:'none'})) node.setAttribute(k,v);
+        active.appendChild(node);
+      }
+    };
+    const move = e => {
+      if (e.pointerId!==pointer) return;
+      pending = e;
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    const finish = (e,commit) => {
+      if (e.pointerId!==pointer) return;
+      if (frame) cancelAnimationFrame(frame);
+      for (const [name,fn] of handlers) preview.removeEventListener(name,fn);
+      window.removeEventListener('keydown',escape);
+      this._cancelLayoutDrag = null;
+      const edit = commit && editAt(e);
+      if (edit) { this._pipeIndex = edit.index; this._layoutSet(edit.layout); }
+      else this._layoutPreview();
+    };
+    const escape = e => { if (e.key==='Escape') this._cancelLayoutDrag?.(); };
+    this._cancelLayoutDrag = () => finish({pointerId:pointer},false);
+    const handlers = [['pointermove',move],['pointerup',e=>finish(e,true)],
+      ['pointercancel',e=>finish(e,false)],['lostpointercapture',e=>finish(e,false)]];
+    for (const [name,fn] of handlers) preview.addEventListener(name,fn);
+    window.addEventListener('keydown',escape);
+    try { preview.setPointerCapture(pointer); } catch (_) {} // Synthetic pointer events have no native capture.
+  }
   _layoutEditor(host) {
     const de = this._layoutDe();
     this._undo ||= []; this._redo ||= [];
@@ -3994,12 +4492,22 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     box.className = 'layout-editor'; box.open = true;
     box.innerHTML = `<summary>${de ? 'Anlagenbild anordnen (Beta)' : 'Arrange diagram (beta)'}</summary>` +
       `<p>${de
-        ? 'Bauteile ziehen oder mit Pfeilen verschieben. Strg/Cmd-Klick oder Kontrollkästchen wählen mehrere. Fixieren sperrt die Auswahl. Umschalt oder Feinschritt bewegt in einzelnen SVG-Einheiten. Leitungen werden automatisch geführt.'
-        : 'Drag components or move them with the arrows. Ctrl/Cmd-click or checkboxes select several. Lock protects the selection. Shift or Fine movement uses single SVG units. Pipes are routed automatically.'}</p>` +
+        ? 'Bauteile ziehen oder mit Pfeilen verschieben. Strg/Cmd-Klick oder Kontrollkästchen wählen mehrere. Fixieren sperrt die Auswahl. Umschalt oder Feinschritt bewegt in einzelnen SVG-Einheiten. Im Modus „Leitungen“ lassen sich Rohrwege bearbeiten.'
+        : 'Drag components or move them with the arrows. Ctrl/Cmd-click or checkboxes select several. Lock protects the selection. Shift or Fine movement uses single SVG units. Select Pipes to edit routes.'}</p>` +
       `<div class="layout-zoom"><button type="button" data-cmd="zoom-out" aria-label="${de ? 'Verkleinern' : 'Zoom out'}">−</button>` +
       `<button type="button" data-cmd="zoom-reset" class="zoom-level" aria-label="${de ? 'Zoom zurücksetzen' : 'Reset zoom'}"></button>` +
       `<button type="button" data-cmd="zoom-in" aria-label="${de ? 'Vergrößern' : 'Zoom in'}">+</button></div>` +
-      `<div class="preview"></div><label>${de ? 'Komponente' : 'Component'} <select class="component-select"></select></label>` +
+      `<label class="pipe-mode">${de?'Bearbeiten':'Edit'} <select data-layout-mode><option value="devices">${de?'Bauteile':'Devices'}</option><option value="pipes">${de?'Leitungen':'Pipes'}</option></select></label>` +
+      `<div class="preview"></div><div data-pipe-controls hidden>` +
+      `<label>${de?'Leitung':'Pipe'} <select data-pipe-select></select></label>` +
+      `<label>${de?'Gerade':'Run'} <select data-pipe-run></select></label>` +
+      `<div><button type="button" data-pipe-action="add">${de?'Wegpunkt setzen':'Add waypoint'}</button>` +
+      `<button type="button" data-pipe-action="lock">${de?'Gerade fixieren':'Lock segment'}</button></div>` +
+      `<label>${de?'Vorgabe':'Constraint'} <select data-pipe-constraint></select></label>` +
+      `<div><button type="button" data-pipe-action="remove"></button>` +
+      `<button type="button" data-pipe-action="reset">${de?'Diese Leitung automatisch führen':'Route this pipe automatically'}</button></div>` +
+      `<p>${de?'Vorgabe mit Pfeiltasten bewegen. Umschalt für Feinschritte. Escape bricht das Ziehen ab.':'Use arrow keys to move a constraint. Hold Shift for fine steps. Escape cancels a drag.'}</p></div>` +
+      `<label>${de ? 'Komponente' : 'Component'} <select class="component-select"></select></label>` +
       `<div class="layout-selection"></div><label><input type="checkbox" data-layout-fine> ${de ? 'Feinschritt (1 Einheit)' : 'Fine movement (1 unit)'}</label>` +
       `<button type="button" data-cmd="lock"></button><div class="layout-ports"></div><div class="layout-status" role="status" aria-live="polite"></div>` +
       `<div class="layout-buttons"><button type="button" data-cmd="left" aria-label="${de ? 'Nach links' : 'Move left'}">←</button><button type="button" data-cmd="right" aria-label="${de ? 'Nach rechts' : 'Move right'}">→</button>` +
@@ -4010,6 +4518,37 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     this._preview = document.createElement(customElements.get(tag) ? tag : 'warmwasser-schema-card');
     box.querySelector('.preview').appendChild(this._preview);
     this._layoutStatus = box.querySelector('.layout-status');
+    this._pipeHost = box.querySelector('[data-pipe-controls]');
+    const mode = box.querySelector('[data-layout-mode]');
+    mode.value = this._layoutMode || 'devices';
+    mode.addEventListener('change', () => {
+      this._cancelLayoutDrag?.();
+      this._layoutMode = mode.value;
+      this._layoutPreviewKey = null;
+      this._layoutPreview();
+    });
+    this._pipeHost.querySelector('[data-pipe-select]').addEventListener('change',e => this._pipeSelect(e.target.value));
+    this._pipeHost.querySelector('[data-pipe-run]').addEventListener('change',e => {
+      this._pipePart = Number(e.target.value);
+      const index = this._pipeParts[this._pipePart]?.index;
+      if (index >= 0) this._pipeIndex = index;
+      this._pipeControls();
+    });
+    const constraints = this._pipeHost.querySelector('[data-pipe-constraint]');
+    constraints.addEventListener('change',e => { this._pipeIndex = Number(e.target.value); this._pipeControls(); });
+    this._pipeHost.addEventListener('click',e => {
+      if (e.target.dataset.pipeAction) this._pipeAction(e.target.dataset.pipeAction);
+    });
+    constraints.addEventListener('keydown',e => {
+      const delta = {ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+      if (!delta || !this._pipeEntry?.route || e.altKey || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      const index = this._pipeIndex, constraint = this._pipeConstraints()[index];
+      if (!constraint) return;
+      const step = e.shiftKey || this._fine.checked ? 1 : 5;
+      if (constraint.from && (constraint.from.y===constraint.to.y ? !delta[1] : !delta[0])) return;
+      this._layoutSet(this._pipeEdit({index,constraint},delta[0]*step,delta[1]*step).layout);
+    });
     this._componentSelect = box.querySelector('.component-select');
     this._portControls = box.querySelector('.layout-ports');
     this._selectionHost = box.querySelector('.layout-selection'); this._lockButton = box.querySelector('[data-cmd=lock]'); this._fine = box.querySelector('[data-layout-fine]');
@@ -4046,6 +4585,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
           scroller.scrollTop = cy * scroller.scrollHeight - scroller.clientHeight / 2;
         }
         this._layoutHighlight();
+        if (this._layoutMode === 'pipes') this._pipeControls();
         return;
       }
       const step = { left: [-5, 0], right: [5, 0], up: [0, -5], down: [0, 5] }[cmd];
@@ -4067,7 +4607,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     let dragging = false;
     this._preview.addEventListener('pointermove', (ev) => { if (!dragging) this._preview.style.cursor = this._layoutHit(ev) ? 'grab' : ''; });
     this._preview.addEventListener('pointerdown', (ev) => {
-      if (ev.button !== 0 || dragging) return;
+      if (ev.button !== 0 || dragging || this._layoutMode === 'pipes') return;
       const hit = this._layoutHit(ev);
       ev.preventDefault(); ev.stopPropagation();
       if (!hit) return;
@@ -4165,6 +4705,8 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
 
   _fire() {
     const cfg = aufraeumen({ ...this._config });
+    // Do not clean up or silently drop invalid user constraints during unrelated edits.
+    if (Object.hasOwn(this._config,'layout')) cfg.layout = this._config.layout;
     // Preserve unknown distributor YAML fields.
     if (Object.prototype.hasOwnProperty.call(this._config, 'verteiler')) cfg.verteiler = this._config.verteiler;
     if (cfg.weiche && cfg.weiche.anzeigen && Object.keys(cfg.weiche).length === 1) cfg.weiche = true;
@@ -4194,7 +4736,13 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       button:disabled{opacity:.45;cursor:default}
       .layout-editor{margin:0 0 16px;border:1px solid var(--divider-color,#ddd);border-radius:10px;padding:10px}
       .layout-editor summary{cursor:pointer;font-weight:600}.layout-editor p{font-size:13px;color:var(--secondary-text-color)}
-      .layout-editor select{max-width:100%}.layout-editor [data-cmd=lock]{margin:6px}
+      .layout-editor [hidden]{display:none!important}
+      .layout-editor select{max-width:100%;font:inherit;background:var(--card-background-color,#fff);color:inherit;border:1px solid var(--divider-color,#aaa);border-radius:6px;padding:5px}
+      .pipe-mode{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+      [data-pipe-controls]{display:grid;gap:8px;margin:10px 0}
+      [data-pipe-controls] label{display:grid;align-items:center;grid-template-columns:5em minmax(0,1fr)}
+      [data-pipe-controls] div{display:flex;gap:6px;flex-wrap:wrap}
+      [data-pipe-controls] p{margin:0}.layout-editor [data-cmd=lock]{margin:6px}
       .layout-selection{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.layout-selection label{white-space:nowrap}
       .layout-buttons{display:flex;gap:6px;flex-wrap:wrap}.layout-ports{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
       .layout-status{margin:8px 0;min-height:1.4em}
