@@ -200,7 +200,8 @@ conflicts. Hold Shift or enable fine movement for single-unit adjustments.
 The editor arranges tanks, an external fresh-water module, a heat pump
 and valve, brine/water source, additional heat, and solar collector. Move classic
 heating circuits or the flexible distributor as a group. The hydraulic separator
-can be moved separately. See the
+can be moved separately. Select **Pipes** to drag straight segments, add
+waypoints or return an individual pipe to automatic routing. See the
 [bilingual beta guide](docs/layout-editor-beta.md) for YAML, supported cases and
 known limits.
 

@@ -84,8 +84,18 @@ test('buffer sensor plates may not overlap the hot-water tank', () => {
   assert.equal(card._layoutResult.code, 'collision');
 });
 
-test('a position without a clear route falls back instead of throwing', () => {
-  const { card, html } = render(config(at({ fm: { x: 0, y: -120 } })));
+test('a module above the tank can use the left face of both components', () => {
+  const m = reloadLayout(config(at({ fm: { x: 0, y: -120 } })));
+  assert.equal(m.components.fm.ports.supply.side, 'left');
+  assert.equal(m.components['hot-tank'].ports['fm-return'].side, 'left');
+  assert.ok(m.layoutRoutes['fm-return'].points[1].x < m.layoutRoutes['fm-supply'].points[1].x);
+});
+
+test('pinned opposing ports without a clear route fall back instead of throwing', () => {
+  const left = { mode: 'manual', side: 'left' }, right = { mode: 'manual', side: 'right' };
+  const { card, html } = render(config(at({ fm: { x: 0, y: -120 } }, {
+    'fm.supply': right, 'fm.return': right, 'hot-tank.fm-supply': left, 'hot-tank.fm-return': left
+  })));
   assert.equal(card._layoutResult.status, 'unsupported');
   assert.notEqual(card._layoutResult.code, 'collision');
   assert.match(html, /class="layout-note"/);
@@ -140,6 +150,42 @@ test('a manual port side is kept even when auto would choose the other side', ()
   const forced = render(config(at({ fm: { x: -200, y: 14 } }, { 'hot-tank.fm-supply': { mode: 'manual', side: 'right' } })));
   if (forced.card._layoutResult.status === 'applied') assert.equal(forced.card._drawnModel.components['hot-tank'].ports['fm-supply'].side, 'right');
   else assert.equal(forced.card._layoutResult.status, 'unsupported');
+});
+
+test('stacked FM and hot tank use short right lanes with one supply bridge, including after reload', () => {
+  const components = { wp: { x: -300, y: 150 }, fm: { x: 337, y: 33 },
+    'hot-tank': { x: 317, y: 263 }, 'buffer-tank': { x: 22, y: 263 } };
+  const right = { mode: 'manual', side: 'right' };
+  for (const pinned of [false, true]) for (const moved of [false, true]) {
+    const cfg = withSupplyValve(components, { typ: 'sole', quelle_ein: 'sensor.ein', quelle_aus: 'sensor.aus' });
+    if (pinned) cfg.layout.ports = { 'fm.supply': right, 'fm.return': right };
+    if (moved) cfg.layout.routes = { version: 1, connections: {
+      'fm-return': { constraints: [{ kind: 'segment', from: { x: 535, y: 109 }, to: { x: 535, y: 398 } }] }
+    } };
+    const m = reloadLayout(cfg);
+    assert.equal(m.connections['wp-upper-supply'].from, 'valve.upper');
+    assert.equal(m.layoutRoutes['wp-upper-supply'].crossings.length, 0);
+    const supply = m.layoutRoutes['fm-supply'], ret = m.layoutRoutes['fm-return'];
+    for (const name of ['supply', 'return']) {
+      assert.equal(m.components.fm.ports[name].side, 'right');
+      assert.equal(m.components['hot-tank'].ports['fm-' + name].side, 'right');
+    }
+    for (const { points } of [supply, ret]) {
+      assert.equal(points.length, 4);
+      assert.equal(points[0].y, points[1].y);
+      assert.equal(points[1].x, points[2].x);
+      assert.equal(points[2].y, points[3].y);
+      assert.ok(points[1].x > Math.max(points[0].x, points[3].x));
+    }
+    assert.ok(supply.points[1].x < ret.points[1].x);
+    if (moved) assert.equal(ret.points[1].x, 535);
+    else assert.ok(ret.points[1].x - ret.points[0].x <= 50);
+    assert.deepEqual(plain(supply.crossings), [{
+      point: { x: supply.points[1].x, y: ret.points[0].y }, otherId: 'fm-return', bridge: true
+    }]);
+    assert.equal(ret.crossings.length, 1);
+    assert.equal(ret.crossings[0].bridge, false);
+  }
 });
 
 test('tanks below the module route both pipes without contact', () => {
@@ -354,10 +400,13 @@ test('the valve in the supply is routed with combined returns through a moved te
     assert.ok(m.layoutRoutes['wp-valve-supply'].points.every((p) => p.y === m.layoutRoutes['wp-valve-supply'].points[0].y));
   }
 });
-test('a pipe around other components is rejected as a detour', () => {
+test('a valid long return around other components survives a reload', () => {
   // Heat pump close to the tanks: only one pipe fits between valve and tanks.
-  const { card } = render(withSupplyValve({ wp: { x: -175, y: 150 } }));
-  assert.equal(card._layoutResult.code, 'detour');
+  const model = reloadLayout(withSupplyValve({ wp: { x: -175, y: 150 } }));
+  const points = model.layoutRoutes['wp-upper-return'].points;
+  const dist = (a,b) => Math.abs(a.x-b.x) + Math.abs(a.y-b.y);
+  const length = points.slice(1).reduce((sum,p,i) => sum + dist(points[i],p), 0);
+  assert.ok(length - dist(points[0],points.at(-1)) > 400, 'exceeds the former cutoff');
 });
 test('the valve in the supply is routed with separate returns and with a brine source', () => {
   assert.equal(render(withSupplyValve({ wp: { x: 500, y: 150 } }, { ruecklauf_anbindung: 'getrennt' })).card._layoutResult.status, 'applied');
@@ -377,6 +426,104 @@ test('components may be parked far out while rearranging', () => {
   assert.equal(render(config(at({ fm: { x: 5001, y: 14 } }))).card._layoutResult.code, 'out-of-range');
   assert.equal(render(config(at({ fm: { x: 340, y: -5001 } }))).card._layoutResult.code, 'out-of-range');
 });
+test('side-by-side tanks use the cheaper supply outlet order in either direction', () => {
+  for (const right of [false, true]) {
+    const cfg = withSupplyValve({ wp: { x: -300, y: 150 }, valve: { x: -140, y: 213 },
+      'hot-tank': { x: right ? 317 : 22, y: 263 }, 'buffer-tank': { x: right ? 22 : 317, y: 263 } });
+    delete cfg.fm;
+    const m = reloadLayout(cfg);
+    assert.equal(m.connections['wp-upper-supply'].from, right ? 'valve.upper' : 'valve.lower');
+    assert.equal(m.connections['wp-lower-supply'].from, right ? 'valve.lower' : 'valve.upper');
+    assert.equal(m.layoutRoutes['wp-upper-supply'].crossings.length, 0);
+    assert.equal(m.layoutRoutes['wp-lower-supply'].crossings.length, 0);
+    assert.deepEqual(plain(m.components.valve.origin), cfg.layout.components.valve);
+  }
+});
+
+test('outlet override preserves the charged tank, flow animation and valve indicator', () => {
+  const cfg = withSupplyValve({ wp: { x: -300, y: 150 }, fm: { x: 337, y: 33 },
+    'hot-tank': { x: 317, y: 263 }, 'buffer-tank': { x: 22, y: 263 } },
+    { typ: 'sole', quelle_ein: 'sensor.ein', quelle_aus: 'sensor.aus', ventil: 'binary_sensor.fm', betrieb: 'binary_sensor.fm' });
+  for (const upper of ['auto','buffer-tank','hot-tank']) {
+    cfg.layout.valve_upper = upper;
+    const m = reloadLayout(cfg);
+    const top = upper !== 'buffer-tank';
+    assert.equal(m.connections['wp-upper-supply'].from, top ? 'valve.upper' : 'valve.lower');
+    assert.equal(m.connections['wp-upper-supply'].to, 'hot-tank.wp-supply');
+    assert.equal(m.connections['wp-lower-supply'].from, top ? 'valve.lower' : 'valve.upper');
+    assert.equal(m.connections['wp-lower-supply'].to, 'buffer-tank.lower-supply');
+    for (const invert of [false, true]) {
+      const {html} = render({...cfg, wp:{...cfg.wp, ventil_invertieren:invert}});
+      const flowing = id => html.includes('d="' + m.layoutRoutes[id].path + '" class="w3"');
+      assert.equal(flowing('wp-upper-supply'), !invert);
+      assert.equal(flowing('wp-lower-supply'), invert);
+      const y = top !== invert ? 213 : 241;
+      assert.match(html, new RegExp('d="M-134 ' + y + 'H-116L-125 227Z" fill="[^"]+" fill-opacity="0.9"'));
+    }
+  }
+});
+
+test('return inlets use the cheaper order beside the brine pump and respect a manual top connection', () => {
+  const cfg = withWp({ wp:{x:-300,y:150}, fm:{x:337,y:33},
+    'hot-tank':{x:317,y:263}, 'buffer-tank':{x:22,y:263} });
+  Object.assign(cfg.wp, {typ:'sole', quelle_ein:'sensor.ein', quelle_aus:'sensor.aus',
+    ventil:'binary_sensor.fm', betrieb:'binary_sensor.fm'});
+  for (const upper of ['auto','hot-tank','buffer-tank']) {
+    cfg.layout.valve_upper = upper;
+    const m = reloadLayout(cfg), hotTop = upper === 'hot-tank';
+    assert.equal(m.connections['wp-upper-return'].to, hotTop ? 'valve.upper' : 'valve.lower');
+    assert.equal(m.connections['wp-lower-return'].to, hotTop ? 'valve.lower' : 'valve.upper');
+    assert.equal(m.connections['wp-upper-return'].from, 'hot-tank.wp-return');
+    assert.equal(m.connections['wp-lower-return'].from, 'buffer-tank.lower-return');
+    assert.equal(m.connections['wp-valve-return'].from, 'valve.wp');
+    assert.equal(m.connections['wp-upper-supply'].from, 'wp.upper-supply');
+    if (!hotTop) assert.equal(m.layoutRoutes['wp-upper-return'].crossings.length, 0);
+    for (const invert of [true,false]) {
+      const {html} = render({...cfg, wp:{...cfg.wp,ventil_invertieren:invert}});
+      const flowing = id => html.includes('d="' + m.layoutRoutes[id].path + '" class="w3"');
+      assert.equal(flowing('wp-upper-return'), !invert);
+      assert.equal(flowing('wp-lower-return'), invert);
+      const {x,y} = m.layoutRoutes[invert ? 'wp-lower-return' : 'wp-upper-return'].points.at(-1);
+      assert.match(html, new RegExp('d="M'+(x-9)+' '+y+'H'+(x+9)+'L'+x+' [^"]+Z" fill="[^"]+" fill-opacity="0.9"'));
+    }
+  }
+  cfg.wp.wmz = 'sensor.wp';
+  cfg.layout.valve_upper = 'auto';
+  const metered = reloadLayout(cfg);
+  assert.deepEqual(plain(metered.connections['wp-upper-supply'].via), ['wp-meter-point']);
+});
+
+test('manual inlet assignment preserves pinned valve and tank-specific return waypoint', () => {
+  const cfg = withWp({ wp:{x:-300,y:150}, valve:{x:-127,y:310}, fm:{x:337,y:33},
+    'hot-tank':{x:317,y:263}, 'buffer-tank':{x:22,y:263} });
+  cfg.layout.routes = {version:1,connections:{'wp-upper-return':{
+    anchors:['hot-tank.wp-return','valve.upper'],constraints:[{kind:'point',x:200,y:412}]}}};
+  for (const upper of ['hot-tank','buffer-tank']) {
+    cfg.layout.valve_upper = upper;
+    const m = reloadLayout(cfg);
+    assert.deepEqual(plain(m.components.valve.origin),cfg.layout.components.valve);
+    assert.equal(m.connections['wp-upper-return'].to, upper === 'hot-tank' ? 'valve.upper' : 'valve.lower');
+    assert.ok(m.layoutRoutes['wp-upper-return'].points.some((b,i,ps) =>
+      i && b.y===412 && ps[i-1].y===412 && b.x<=200 && ps[i-1].x>=200));
+  }
+});
+
+test('upper connection is limited to two tanks with a valve and works without component positions', () => {
+  const cfg = withSupplyValve({});
+  cfg.layout.valve_upper = 'hot-tank';
+  assert.equal(render(cfg).card._layoutResult.status, 'applied');
+  for (const upper of ['hot-tank','buffer-tank']) {
+    const m = reloadLayout({...cfg, wp:{leistung:'sensor.wp'}, layout:{version:2,valve_upper:upper}});
+    assert.equal(m.connections['wp-upper-return'].to, upper === 'hot-tank' ? 'valve.upper' : 'valve.lower');
+  }
+  assert.equal(render({...cfg, wp:undefined}).card._layoutResult.code, 'invalid-layout');
+  assert.equal(render({...cfg, speicher:{typ:'schicht'}}).card._layoutResult.code, 'invalid-layout');
+  cfg.layout.valve_upper = 'left';
+  assert.equal(render(cfg).card._layoutResult.code, 'invalid-layout');
+  cfg.layout.valve_upper = 'auto';
+  assert.equal(render(cfg).card._layoutResult.status, 'none');
+});
+
 test('a buffer above the hot-water tank takes the valve outlet on top', () => {
   const layout = { wp: { x: -175, y: 150 }, 'buffer-tank': { x: 120, y: -40 }, 'hot-tank': { x: 380, y: 260 }, fm: { x: 620, y: 200 } };
   const { card } = render(withSupplyValve(layout, { ventil: 'sensor.top' }));
