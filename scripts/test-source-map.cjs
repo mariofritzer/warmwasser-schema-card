@@ -1,0 +1,24 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { SourceMap } = require('node:module');
+
+const root = path.resolve(__dirname, '..');
+const source = fs.readFileSync(path.join(root, 'warmwasser-schema-card.js'), 'utf8');
+const built = fs.readFileSync(path.join(root, 'dist/warmwasser-schema-card.js'), 'utf8');
+const map = JSON.parse(fs.readFileSync(path.join(root, 'dist/warmwasser-schema-card.js.map'), 'utf8'));
+assert.match(built, /\/\/# sourceMappingURL=warmwasser-schema-card\.js\.map\s*$/);
+assert.equal(map.version, 3);
+const sourceIndex = map.sources.findIndex(name => name.endsWith('warmwasser-schema-card.js'));
+assert.notEqual(sourceIndex, -1, 'source is named in the map');
+assert.equal(map.sourcesContent[sourceIndex], source, 'map embeds the exact source');
+const marker = 'WARMWASSER-SCHEMA-CARD';
+const offset = built.indexOf(marker);
+assert.notEqual(offset, -1, 'known code appears in the minified card');
+const before = built.slice(0, offset);
+const line = (before.match(/\n/g) || []).length;
+const column = offset - (before.lastIndexOf('\n') + 1);
+const entry = new SourceMap(map).findEntry(line, column);
+assert.ok(entry.originalSource?.endsWith('warmwasser-schema-card.js'), 'marker maps to the source file');
+assert.ok(source.split('\n')[entry.originalLine]?.includes(marker), 'marker maps to the original source line');
+console.log('Source map embeds the matching source and resolves a generated location');
