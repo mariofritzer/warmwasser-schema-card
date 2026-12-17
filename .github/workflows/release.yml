@@ -1,0 +1,59 @@
+name: Build and publish release
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+      - name: Check HACS release precedence
+        run: |
+          if git cat-file -e HEAD:dist/warmwasser-schema-card.js 2>/dev/null; then
+            echo 'A tracked dist card takes precedence over the release asset in HACS.' >&2
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:map
+      - run: npm run test:built
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:browser
+      - name: Attach tested asset and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9][A-Za-z0-9.+-]*$ ]]
+          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "$RELEASE_TAG")"
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > /tmp/release-draft; then
+            test "$(cat /tmp/release-draft)" = true || { echo 'Release is already published; refusing to replace assets.' >&2; exit 1; }
+          else
+            args=(--draft --verify-tag --generate-notes)
+            [[ "$RELEASE_TAG" != *-* ]] || args+=(--prerelease)
+            gh release create "$RELEASE_TAG" "${args[@]}"
+          fi
+          gh release upload "$RELEASE_TAG" dist/warmwasser-schema-card.js dist/warmwasser-schema-card.js.map --clobber
+          mkdir -p /tmp/release-asset-check
+          gh release download "$RELEASE_TAG" --pattern warmwasser-schema-card.js --pattern warmwasser-schema-card.js.map --dir /tmp/release-asset-check
+          cmp dist/warmwasser-schema-card.js /tmp/release-asset-check/warmwasser-schema-card.js
+          cmp dist/warmwasser-schema-card.js.map /tmp/release-asset-check/warmwasser-schema-card.js.map
+          gh release edit "$RELEASE_TAG" --draft=false
