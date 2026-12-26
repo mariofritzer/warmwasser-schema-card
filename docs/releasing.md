@@ -4,26 +4,20 @@
 
 ### Release mit GitHub Actions
 
-Für ein Release einen Versions-Tag mit vorangestelltem `v` (zum Beispiel
-`v3.2.1`) auf den gewünschten Commit setzen und pushen. Das startet den
-Workflow **Build and publish release**. Ein lokaler Build oder Test ist für die
-Veröffentlichung nicht erforderlich.
+1. Auf GitHub **Releases → Draft a new release** öffnen.
+2. Einen Tag wie `v3.2.1` wählen oder mit **Create new tag on publish**
+   anlegen. Ziel-Commit wählen, Release-Notes eintragen und bei Bedarf
+   als Pre-Release markieren.
+3. **Publish release** anklicken. Ein Tag allein startet den Workflow nicht.
 
-Der Workflow checkt den Tag aus, installiert die Abhängigkeiten, testet den
-Quellcode, baut die minifizierte Karte und testet sie mit Node und im Browser.
-Er erstellt einen Draft-Release mit automatisch erzeugten Release Notes,
-lädt `warmwasser-schema-card.js` und die zugehörige Source Map hoch, prüft
-beide Assets und veröffentlicht das
-Release. Tags mit Bindestrich erzeugen Pre-Releases. Der Workflow ist in
-GitHub unter **Actions** sichtbar; bei einem Fehler bleibt das Release
-unveröffentlicht.
+**Build and attach release assets** testet und baut die Karte vom Tag,
+lädt `warmwasser-schema-card.js` und `warmwasser-schema-card.js.map` hoch
+und prüft beide Dateien byteweise. Gleichnamige Dateien werden ersetzt.
+Release-Notes und Pre-Release-Status bleiben erhalten.
 
-Ein bestehendes Draft-Release für den Tag wird wiederverwendet; seine Release
-Notes und die Pre-Release-Einstellung bleiben erhalten. Ein veröffentlichtes Release
-wird nicht verändert. Zur Wiederherstellung eines Draft-Releases lässt sich der
-Workflow erneut ausführen oder unter **Actions → Build and publish release →
-Run workflow** mit einem vorhandenen Tag manuell starten. Das Draft-Release nicht
-manuell veröffentlichen, bevor der Workflow erfolgreich abgeschlossen ist.
+Auch bei einem Fehler bleibt das Release veröffentlicht. Unter **Actions**
+den Lauf erneut starten oder **Build and attach release assets → Run workflow**
+wählen und den Tag des veröffentlichten Releases eingeben.
 
 HACS verwendet den in `hacs.json` angegebenen Dateinamen; Releases erhalten
 das minifizierte Asset. Bei einer Installation vom Standardbranch wird
@@ -47,22 +41,20 @@ eingecheckt. Die Datei `warmwasser-schema-card.js` bleibt der lesbare Quellcode.
 
 ### Release with GitHub Actions
 
-To release, push a `v`-prefixed version tag (for example `v3.2.1`) pointing to
-the intended commit. This starts the **Build and publish release** workflow. A
-local build or test is not required for publication.
+1. On GitHub, open **Releases → Draft a new release**.
+2. Select a tag such as `v3.2.1` or use **Create new tag on publish**.
+   Choose the target commit, enter release notes and mark the release
+   as a pre-release if needed.
+3. Click **Publish release**. Pushing a tag alone does not start the workflow.
 
-The workflow checks out the tag, installs dependencies, tests the source, builds
-the minified card, and tests it with Node and in a browser. It creates a draft
-release with generated notes, uploads `warmwasser-schema-card.js` and its source
-map, verifies both assets, and publishes the release. Tags containing a hyphen create prereleases.
-The workflow is visible under **Actions** on GitHub; if it fails, the release
-remains unpublished.
+**Build and attach release assets** tests and builds the tagged card,
+uploads `warmwasser-schema-card.js` and `warmwasser-schema-card.js.map`
+and verifies both files byte for byte. It replaces files with matching
+names and preserves the release notes and pre-release status.
 
-An existing draft for the tag is reused, preserving its notes and prerelease
-setting. A published release is never modified. To recover a draft, rerun the
-workflow or start it manually under **Actions → Build and publish release → Run
-workflow** with an existing tag. Do not publish the draft manually before the
-workflow succeeds.
+If the workflow fails, the release stays published. Under **Actions**,
+rerun the job or select **Build and attach release assets → Run workflow**
+and enter the published release's tag.
 
 HACS uses the filename specified in `hacs.json`; tagged releases receive the
 minified asset. A default-branch installation continues to use the readable

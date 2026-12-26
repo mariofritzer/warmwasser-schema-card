@@ -1,7 +1,7 @@
 name: Test card and release build
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
