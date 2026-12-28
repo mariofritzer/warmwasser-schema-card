@@ -134,7 +134,7 @@ A complete, commented example is in [`beispiel.yaml`](https://github.com/mariofr
 | `betrieb` | Alternative: entity that is `on` while running |
 | `vorlauf`, `ruecklauf` | Flow / return temperature |
 | `waerme`, `wmz`, `cop` | Heat output, heat meter (kWh), COP |
-| `ventil_position` | Where the diverter valve sits: `ruecklauf` (return; default, keeps the previous diagram) or `vorlauf` (supply). With the valve in the supply, the heat pump feeds the valve, which charges the hot-water tank or the buffer; the tank returns lead back to the heat pump. Not yet supported together with heating circuits or `wmz`. |
+| `ventil_position` | Where the diverter valve sits: `ruecklauf` (return; default, keeps the previous diagram) or `vorlauf` (supply). With the valve in the supply, the heat pump feeds the valve, which charges the hot-water tank or the buffer; the tank returns lead back to the heat pump. With `heizkreise`, select separate tanks. The circuits automatically get dedicated supply and return connections on the buffer. Supply mode does not support `wp.wmz`. |
 | `ruecklauf_anbindung` | With `ventil_position: vorlauf`: `gemeinsam` (combined, default) joins both tank returns in front of the heat pump, `getrennt` (separate) gives each return its own heat pump connection. |
 | `ventil` | Diverter valve: `on`/`off`, 0–100, or text containing e.g. “Warmwasser/DHW” or “Heizung/heating”. Without it, both zones are shown as charging. |
 | `ventil_oben`, `ventil_unten` | Your own `ventil` values for hot water (upper) and heating (lower), e.g. `Charge A` / `Charge B`. Separate several values with commas, case-insensitive. They take precedence over automatic detection. |
@@ -176,9 +176,29 @@ A complete, commented example is in [`beispiel.yaml`](https://github.com/mariofr
 |---|---|
 | `name` | Label |
 | `pumpe` | `on` or value > 0 = running |
+| `darstellung` | Use `einfach` to show the radiator or floor coil and its readings without the pump symbol, mixer or bypass. `pumpe` still drives the animation. Omit this option to keep the existing drawing. |
 | `mischer` | −100 = return only, 0 = half/half, 100 = buffer only |
 | `vorlauf`, `vorlauf_soll`, `raum`, `wmz` | Flow, flow target, room temperature, heat meter |
 | `typ` | `fussboden` (floor heating) or `heizkoerper` (radiators) |
+
+A single simple circuit connects directly to the buffer. Multiple circuits share a visible manifold and can use different display modes.
+
+```yaml
+type: custom:warmwasser-schema-card
+speicher:
+  typ: getrennt
+wp:
+  typ: sole
+  betrieb: binary_sensor.wp
+  ventil: sensor.ventil
+  ventil_position: vorlauf
+  ruecklauf_anbindung: gemeinsam
+heizkreise:
+  - typ: heizkoerper
+    darstellung: einfach
+    pumpe: binary_sensor.hk
+    vorlauf_soll: sensor.hk_soll
+```
 
 ## Component model development
 

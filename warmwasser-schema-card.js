@@ -238,6 +238,10 @@ function buildTankSection(c, builder, geometry) {
     tank.lowerSupply = p(buffer, 'lower-supply', 206, ru, 'right', 'supply', [198, ru - 6, 14, 12], 'heating-water', 'right');
     tank.lowerReturn = p(buffer, 'lower-return', 206, bu, 'right', 'return', [198, bu - 6, 14, 12], 'heating-water', 'right');
   }
+  if (wp && hk && c.wp.ventil_position === 'vorlauf' && c.typ === 'getrennt') {
+    tank.hkSupply = p(buffer, 'heating-supply', 206, ru + 18, 'right', 'supply', [198, ru + 12, 14, 12], 'heating-water', 'right');
+    tank.hkReturn = p(buffer, 'heating-return', 206, bu - 18, 'right', 'return', [198, bu - 24, 14, 12], 'heating-water', 'right');
+  }
   return { hot, buffer, tank };
 }
 
@@ -313,7 +317,7 @@ function buildFreshWaterSection(builder, geometry, hot, tank) {
 function buildSupplyValve(c, builder, geometry, tank, w, v, ws) {
   const { p, junction, connection } = builder;
   const { hk, ym, bu } = geometry;
-  if (hk) throw new Error('wp.ventil_position: vorlauf wird mit Heizkreisen noch nicht unterstützt / is not supported with heating circuits yet.');
+  if (hk && c.typ !== 'getrennt') throw new Error('wp.ventil_position: vorlauf wird mit Heizkreisen nur bei getrennten Speichern unterstützt / heating circuits require separate tanks.');
   if (c.wp.wmz) throw new Error('wp.ventil_position: vorlauf wird mit Wärmemengenzähler (wmz) noch nicht unterstützt / is not supported with a heat meter yet.');
   const separate = c.wp.ruecklauf_anbindung === 'getrennt', yr = ym + 26, ys = ym + 44;
   if (yr + 24 > bu) throw new Error('wp.ventil_position: vorlauf passt nicht bei dieser Trennung (speicher.trennung zu hoch) / does not fit this tank split (speicher.trennung too high).');
@@ -454,7 +458,7 @@ function buildHeatingCircuitsSection(c, builder, geometry, tank) {
       const sv = junction(`manifold-supply-${i}`, x - 16, yy, manifold);
       const rv = junction(`manifold-return-${i}`, x + 16, yr, manifold);
       sj.push(sv); rj.push(rv);
-      if (c.heizkreise[i].mischer) {
+      if (c.heizkreise[i].mischer && c.heizkreise[i].darstellung !== 'einfach') {
         const mixer = component(`heating-mixer-${i}`, x - 50, ymix - 14, 49, 28, branch);
         const mi = p(mixer, 'supply', x - 16, ymix - 14, 'top', 'supply');
         const mo = p(mixer, 'mixed', x - 16, ymix + 14, 'bottom', 'supply');
@@ -468,7 +472,7 @@ function buildHeatingCircuitsSection(c, builder, geometry, tank) {
         connection(`heating-supply-${i}`, sv, bs);
         connection(`heating-return-${i}`, br, rv);
       }
-      if (c.heizkreise[i].pumpe) {
+      if (c.heizkreise[i].pumpe && c.heizkreise[i].darstellung !== 'einfach') {
         const pump = component(`heating-pump-${i}`, x - 26, 504 + dy, 20, 20, branch);
         const a = p(pump, 'in', x - 16, 504 + dy, 'top', 'supply');
         const b = p(pump, 'out', x - 16, 524 + dy, 'bottom', 'supply');
@@ -493,8 +497,8 @@ function buildHeatingCircuitsSection(c, builder, geometry, tank) {
       const e = p(w, 'secondary-return', 342, 462, 'right', 'return');
       connection('separator-supply', d, supply); connection('separator-return', ret, e); hs = a; hr = b;
     }
-    connection('hk-supply', wp ? 'supply-tee' : tank.lowerSupply, hs);
-    connection('hk-return', hr, wp ? 'return-tee' : tank.lowerReturn);
+    connection('hk-supply', tank.hkSupply || (wp ? 'supply-tee' : tank.lowerSupply), hs);
+    connection('hk-return', hr, tank.hkReturn || (wp ? 'return-tee' : tank.lowerReturn));
   }
 }
 
@@ -679,7 +683,7 @@ function finishDiagramModel(c, builder, geometry, hot, buffer) {
 
 // Mirror only symmetric ports with two supported sides.
 const PORT_SIDES = {
-  'hot-tank': ['fm-supply', 'fm-return', 'wp-supply', 'wp-return'], 'buffer-tank': ['lower-supply', 'lower-return'],
+  'hot-tank': ['fm-supply', 'fm-return', 'wp-supply', 'wp-return'], 'buffer-tank': ['lower-supply', 'lower-return', 'heating-supply', 'heating-return'],
   tank: ['fm-supply', 'wp-supply', 'wp-return', 'lower-supply', 'lower-return'], fm: ['supply', 'return'],
   wp: ['lower-supply', 'return', 'return-lower', 'valve-supply'], valve: ['wp'],
 };
@@ -1154,7 +1158,7 @@ function compileLayoutBranches(model, routes) {
     add('separator-supply',[a,{x:sx,y:a.y},{x:sx,y:b.y},b]);
     add('separator-return',[d,{x:rx,y:d.y},{x:rx,y:e.y},e]);
   }
-  if (parts.manifolds && parts.wp) {
+  if (parts.manifolds && parts.wp && model.junctions['supply-tee']) {
     for (const [id,ref,reverse] of [['wp-lower-supply','supply-tee',true],['wp-lower-return','return-tee',false]]) {
       const ps = routes[id].points.slice();
       normalizeDirectedPolyline(ps, []);
@@ -1171,6 +1175,28 @@ function compileLayoutBranches(model, routes) {
   if (!parts.manifolds) return compile(8);
   const a = at(edges['hk-supply'].from), b = at(edges['hk-supply'].to);
   const d = at(edges['hk-return'].from), e = at(edges['hk-return'].to);
+  const buffer = parts['buffer-tank'];
+  if (buffer?.ports['heating-supply']) {
+    // Approach a circuit beside the buffer from above, otherwise pass below
+    // the tank. Reverse the lane order when turning upwards.
+    const lane = (name, distance) => buffer.ports[name].side === 'left' ? -distance : distance;
+    const beside = parts.manifolds.origin.x > a.x && b.y <= a.y && !parts.separator;
+    let failure;
+    for (const gap of [18, 24, 42, 62, 82]) for (const drop of [18, 36, 54]) {
+      const count = batch.length;
+      const sx = a.x + lane('heating-supply', beside ? gap : gap + 18);
+      const rx = e.x + lane('heating-return', beside ? gap + 18 : gap);
+      const sy = beside ? b.y - drop - 18 : buffer.origin.y + buffer.bounds.height + drop, ry = sy + 18;
+      const lead = parts.separator ? 24 : 0;
+      add('hk-supply', [a, {x:sx,y:a.y}, {x:sx,y:sy}, {x:b.x-lead,y:sy}, {x:b.x-lead,y:b.y}, b]);
+      add('hk-return', [d, {x:d.x-lead,y:d.y}, {x:d.x-lead,y:ry}, {x:rx,y:ry}, {x:rx,y:e.y}, e]);
+      const result = compile(5);
+      if (result.status === 'routed') return result;
+      failure ??= result;
+      batch.length = count;
+    }
+    return failure;
+  }
   const y = Math.max(e.y+24,a.y+24);
   let failure;
   const gaps = parts.separator && parts.wp ? [26,22,18,36] : [22];
@@ -1437,7 +1463,7 @@ function layoutVariant(c, parsed, flip) {
       model.connections['hk-supply'].endDirection = 'top';
       model.connections['hk-return'].startDirection = 'top';
     }
-    if (pump) {
+    if (pump && model.junctions['supply-tee']) {
       model.connections['wp-lower-supply'].via = [];
       model.connections['wp-lower-return'].via = [];
       model.connections['hk-supply'].startDirection = 'bottom';
@@ -1464,6 +1490,7 @@ function layoutVariant(c, parsed, flip) {
   const auto = (id, name) => id === 'fm' ? (flip.fmSide ?? (model.fmLeft ? 'right' : 'left'))
     : id === 'wp' ? (model.wpLeft ? 'right' : 'left')
     : id === 'valve' ? parsed.ports[`${id}.${name}`] ?? flip.plan?.valveSide ?? (center(wp) < center(model.components.valve) ? 'left' : 'right')
+    : id === 'buffer-tank' && name.startsWith('heating-') && model.components.manifolds.origin.x > center(model.components[id]) ? 'right'
     : name.startsWith('fm-') ? (model.fmLeft ? 'left' : 'right') : (model.wpLeft ? 'left' : 'right');
   for (const [id, comp] of Object.entries(model.components)) for (const [name, port] of Object.entries(comp.ports)) {
     if (!port.sides) continue;
@@ -1642,7 +1669,11 @@ function* layoutPlans(model, pinned) {
       if (separate && end > lower.y - 18) guides['wp-upper-return'].push(point(track + 28, buffer.y + 24), point(track + 28, end));
       else guides['wp-upper-return'].push(point(track, end));
       if (upper.y < vy + 28) guides['wp-upper-return'].splice(0, 1, point(lane, upper.y), point(lane, vy + 30), point(track, vy + 30));
-      if (separate) guides['wp-lower-return'] = [point(track, lower.y), point(track, at('wp.return-lower').y)];
+      if (separate) {
+        // Leave bridge clearance for both independent heating pipes.
+        const lowerTrack = parts.manifolds ? track + 18 : track;
+        guides['wp-lower-return'] = [point(lowerTrack, lower.y), point(lowerTrack, at('wp.return-lower').y)];
+      }
     } else {
       const top = at('wp.upper-supply');
       const cross = fm ? Math.min(top.y - 18, Math.max(y + 20, parts.fm.origin.y + parts.fm.bounds.height + 14)) : supply.y;
@@ -2767,8 +2798,13 @@ function renderAdditionalAndSolarPipes({ K, SO, model, point, F, k_pumpe, so_on,
   return o;
 }
 
+function directHeatingCircuit(hks) {
+  return hks.length === 1 && hks[0].darstellung === 'einfach';
+}
+
 function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, model, point, td, hk_fl, FM, W8, y_bu, y_m, y_ru, CK, CW, hks, aktReturn, aktSupply, y_rv, y_vv }) {
   let o = '';
+  const direct = directHeatingCircuit(hks);
   const verteiler = (edge, cl) => {
     const from = point(edge.from), to = point(edge.to);
     const points = edge.via.map((id) => model.junctions[id]);
@@ -2776,11 +2812,17 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
       if (to.y === from.y && points.every((j) => j.y === from.y && j.x >= Math.min(from.x, to.x) && j.x <= Math.max(from.x, to.x))) return `M${from.x} ${from.y + offset}H${to.x}`;
       return `M${from.x} ${from.y + offset}` + points.map((j) => `H${j.x}V${j.y + offset}`).join('') + `H${to.x}V${to.y + offset}`;
     };
+    if (direct) {
+      const supply = edge.id === 'manifold-supply';
+      const a = point(supply ? 'manifold-primary-supply' : 'manifold-return-0');
+      const b = point(supply ? 'manifold-supply-0' : 'manifold-primary-return');
+      return rohr(`M${a.x} ${a.y}H${b.x}V${b.y}`, cl);
+    }
     return `<path d="${route(0)}" stroke="#000" stroke-opacity=".35" stroke-width="18"/><path d="${route(0)}" stroke="${cl}" stroke-width="14"/>` +
       `<path d="${route(-3)}" stroke="#fff" stroke-opacity=".25" stroke-width="3"/>` +
       `<rect x="${from.x - 5}" y="${from.y - 10}" width="5" height="20" rx="1.5" class="wk"/><rect x="${to.x}" y="${to.y - 10}" width="5" height="20" rx="1.5" class="wk"/>`;
   };
-  if (WP && (akt.length || distributorRunning) && !wpU) {
+  if (WP && model.junctions['supply-tee'] && (akt.length || distributorRunning) && !wpU) {
     const supply = model.connections['wp-lower-supply'], ret = model.connections['wp-lower-return'];
     const a = point(supply.to), b = point(ret.from), sj = model.junctions[supply.via[0]], rj = model.junctions[ret.via[0]];
     if (model.layoutRouting) {
@@ -2803,13 +2845,21 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
   const tf = 1 / Math.max(hk_fl, 0.04), fl1 = hk_fl > 0.04;
   if (model.layoutRouting) {
     o += primaryPipe('hk-return', '', CK, fl1, tf) + primaryPipe('hk-supply', '', CW, fl1, tf);
+  } else if (model.components['buffer-tank']?.ports['heating-supply']) {
+    // Cross the two valve branches and the charging return without joining them.
+    const sx = 295, rx = 268;
+    const turn = W8 ? 380 : 400;
+    const supplyEnd = W8 ? `V${sink.y}H306A6 6 0 0 1 318 ${sink.y}H${sink.x}` : `V${sink.y}`;
+    const returnStart = W8 ? `H312V${turn}` : `V${turn}`;
+    o += rohr(`M${back.x} ${back.y}${returnStart}H${sx + 6}A6 6 0 0 1 ${sx - 6} ${turn}H${rx}V${y_bu + 6}A6 6 0 0 1 ${rx} ${y_bu - 6}V${backEnd.y}H${backEnd.x}`, CK, fl1, tf);
+    o += rohr(`M${source.x} ${source.y}H219A6 6 0 0 1 231 ${source.y}H244A6 6 0 0 1 256 ${source.y}H${sx}V${y_bu - 6}A6 6 0 0 1 ${sx} ${y_bu + 6}${supplyEnd}`, CW, fl1, tf);
   } else {
-  const jmp = (x) => (FM ? `399A9 9 0 0 0 ${x} 381` : '381');
-  const rl1 = W8 ? `M${back.x} ${back.y}H320Q312 462 312 454V${jmp(312)}` : `M${back.x} ${back.y}V${jmp(312)}`;
-  o += rohr(WP ? `${rl1}V368Q312 360 304 360H${backEnd.x + 8}Q${backEnd.x} 360 ${backEnd.x} ${backEnd.y + 12}V${backEnd.y}` : `${rl1}V${y_bu + 8}Q312 ${y_bu} 304 ${y_bu}H${backEnd.x}${backEnd.y !== y_bu ? `V${backEnd.y}` : ''}`, CK, fl1, tf);
-  o += rohr((WP ? `M${source.x} ${source.y}V${y_m - 9}A9 9 0 0 0 295 ${y_m + 9}V351A9 9 0 0 0 295 369`
-    : `M${source.x} ${source.y}H287Q295 ${y_ru} 295 ${y_ru + 8}V${y_bu - 9}A9 9 0 0 0 295 ${y_bu + 9}`) +
-    `V${FM ? '381A9 9 0 0 0 295 399' : '399'}` + (W8 ? `V402Q295 410 303 410H304A8 8 0 0 1 320 410H${sink.x}${sink.y !== 410 ? `V${sink.y}` : ''}` : `V${sink.y}${sink.x !== 295 ? `H${sink.x}` : ''}`), CW, fl1, tf);
+    const jmp = (x) => (FM ? `399A9 9 0 0 0 ${x} 381` : '381');
+    const rl1 = W8 ? `M${back.x} ${back.y}H320Q312 462 312 454V${jmp(312)}` : `M${back.x} ${back.y}V${jmp(312)}`;
+    o += rohr(WP ? `${rl1}V368Q312 360 304 360H${backEnd.x + 8}Q${backEnd.x} 360 ${backEnd.x} ${backEnd.y + 12}V${backEnd.y}` : `${rl1}V${y_bu + 8}Q312 ${y_bu} 304 ${y_bu}H${backEnd.x}${backEnd.y !== y_bu ? `V${backEnd.y}` : ''}`, CK, fl1, tf);
+    o += rohr((WP ? `M${source.x} ${source.y}V${y_m - 9}A9 9 0 0 0 295 ${y_m + 9}V351A9 9 0 0 0 295 369`
+      : `M${source.x} ${source.y}H287Q295 ${y_ru} 295 ${y_ru + 8}V${y_bu - 9}A9 9 0 0 0 295 ${y_bu + 9}`) +
+      `V${FM ? '381A9 9 0 0 0 295 399' : '399'}` + (W8 ? `V402Q295 410 303 410H304A8 8 0 0 1 320 410H${sink.x}${sink.y !== 410 ? `V${sink.y}` : ''}` : `V${sink.y}${sink.x !== 295 ? `H${sink.x}` : ''}`), CW, fl1, tf);
   }
   if (W8 && model.layoutRouting) {
     o += primaryPipe('separator-supply', '', CW, fl1, tf) + primaryPipe('separator-return', '', CK, fl1, tf);
@@ -2852,17 +2902,17 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
   }
   for (const [i, x] of hks.entries()) {
     const edge = model.connections[`heating-supply-${i}`], a = point(edge.from);
-    const b = point(!x.MIX && x.pumpe ? model.connections[`heating-pump-out-${i}`].to : edge.to);
-    const sx = a.x, jump = `M${sx} ${a.y}V${y_rv - 11}A11 11 0 0 1 ${sx} ${y_rv + 11}`;
+    const b = point(!x.MIX && x.pumpeSymbol ? model.connections[`heating-pump-out-${i}`].to : edge.to);
+    const sx = a.x, jump = direct ? `M${sx} ${a.y}` : `M${sx} ${a.y}V${y_rv - 11}A11 11 0 0 1 ${sx} ${y_rv + 11}`;
     const throughPump = (start, target, inlet) => {
-      if (!x.pumpe) return `V${target.y}${target.x !== start.x ? `H${target.x}` : ''}`;
+      if (!x.pumpeSymbol) return `V${target.y}${target.x !== start.x ? `H${target.x}` : ''}`;
       const outlet = point(model.connections[`heating-pump-out-${i}`].from), pump = model.components[`heating-pump-${i}`];
       const middle = model.connections[`heating-pump-through-${i}`], m1 = point(middle.from), m2 = point(middle.to);
       const standard = inlet.x === start.x && outlet.x === start.x && inlet.y === pump.baseOrigin.y && outlet.y === pump.baseOrigin.y + 20 && m1.x === inlet.x && m1.y === inlet.y && m2.x === outlet.x && m2.y === outlet.y;
       return standard ? `V${target.y}${target.x !== start.x ? `H${target.x}` : ''}` : `V${inlet.y}H${inlet.x}V${m1.y}H${m1.x}V${m2.y}H${m2.x}V${outlet.y}H${outlet.x}V${target.y}${target.x !== outlet.x ? `H${target.x}` : ''}`;
     };
     if (x.MIX) {
-      const mixed = model.connections[`heating-mixed-${i}`], d = point(mixed.from), e = point(x.pumpe ? model.connections[`heating-pump-out-${i}`].to : mixed.to);
+      const mixed = model.connections[`heating-mixed-${i}`], d = point(mixed.from), e = point(x.pumpeSymbol ? model.connections[`heating-pump-out-${i}`].to : mixed.to);
       o += rohr(`${jump}V${b.y}${b.x !== sx ? `H${b.x}` : ''}`, CW, x.on && x.a > 0.04, 1 / Math.max(x.a, 0.04));
       o += rohr(`M${d.x} ${d.y}${throughPump(d, e, point(mixed.to))}`, x.c, x.on);
     } else o += rohr(`${jump}${throughPump(a, b, point(edge.to))}`, CW, x.on);
@@ -3082,7 +3132,7 @@ function distributorSlotState(slots, S, U, ON) {
 
 function heatingCircuitState(c, hkPos, L, S, U, ON, NUM, CW, CK) {
   const hks = c.heizkreise.map((hk, i) => {
-    const MIX = !!hk.mischer, m = MIX ? S(hk.mischer) : 'x';
+    const MIX = !!hk.mischer && hk.darstellung !== 'einfach', m = MIX ? S(hk.mischer) : 'x';
     const a = MIX && isNum(m) ? (clamp(Number(m), -100, 100) + 100) / 200 : 1;
     const zeilen = [];
     if (hk.vorlauf || hk.vorlauf_soll)
@@ -3090,7 +3140,7 @@ function heatingCircuitState(c, hkPos, L, S, U, ON, NUM, CW, CK) {
     if (hk.raum) zeilen.push({ t: L.raum + ' ' + fmt(S(hk.raum)), e: hk.raum });
     if (hk.wmz) zeilen.push({ t: r1(NUM(hk.wmz)) + ' ' + U(hk.wmz, 'kWh'), e: hk.wmz });
     return {
-      ...hk, name: hk.name || `${L.hk} ${i + 1}`, MIX, m, a, x: hkPos[i], zeilen,
+      ...hk, pumpeSymbol: hk.darstellung !== 'einfach' && !!hk.pumpe, name: hk.name || `${L.hk} ${i + 1}`, MIX, m, a, x: hkPos[i], zeilen,
       on: !!hk.pumpe && ON(hk.pumpe),
       c: MIX ? `color-mix(in srgb,${CW} ${Math.round(a * 100)}%,${CK})` : CW,
     };
@@ -3225,7 +3275,7 @@ function renderHeatingCircuits({ W8, c, model, more, S, openComponent, closeComp
       o += mischer(m.origin.x + 34, m.origin.y + 14, CW, isNum(x.m) ? x.a : null) + tee(j.x, j.y);
       if (isNum(x.m)) o += openComponent(`heating-mixer-${i}`) + `<text x="${sx - 26}" y="${y_hm + 19}" font-size="7.5" class="wc wt wx" data-more="${esc(x.mischer)}" style="fill:${x.c}"><title>${L.mischerTitle(esc(x.m))}</title>${Math.round(x.a * 100)}%</text>` + closeComponent(`heating-mixer-${i}`);
     }
-    if (x.pumpe) {
+    if (x.pumpeSymbol) {
       const b = model.components[`heating-pump-${i}`];
       o += `<g${more(x.pumpe)}>${pumpe(b.origin.x + 10, b.origin.y + 10, 'd', x.on)}</g>`;
     }
@@ -3475,7 +3525,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     c.pv = isEnt(config.pv) ? config.pv : config.pv && isEnt(config.pv.leistung) ? config.pv.leistung : '';
     c.aussen = isEnt(config.aussen) ? config.aussen : '';
     c.legionellen = hasEnt(config.legionellen) ? { tage: 7, ...config.legionellen } : null;
-    c.heizkreise = (config.heizkreise || []).filter(hasEnt).slice(0, 6);
+    c.heizkreise = (config.heizkreise || []).filter(h => hasEnt(h) || (h && h.darstellung === 'einfach' && h.typ)).slice(0, 6);
     c.verteiler = normalizeDistributor(config.verteiler, config.heizkreise);
     c.energie = (config.energie || []).filter((e) => e && isEnt(e.entity));
     this._cfg = c;
@@ -3712,7 +3762,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     if (!routes) o += extra + heating;
     if (HK) {
       const y_hm = 482 + dyw, y_he = 548 + dyw;
-      o += `<text x="${bx1 - 8}" y="${y_vv + 3}" font-size="7.5" class="we ws" font-weight="600">VL</text><text x="${bx1 - 8}" y="${y_rv + 3}" font-size="7.5" class="we ws" font-weight="600">RL</text>`;
+      if (!directHeatingCircuit(hks)) o += `<text x="${bx1 - 8}" y="${y_vv + 3}" font-size="7.5" class="we ws" font-weight="600">VL</text><text x="${bx1 - 8}" y="${y_rv + 3}" font-size="7.5" class="we ws" font-weight="600">RL</text>`;
       o += renderHeatingCircuits({ W8, c, model, more, S, openComponent, closeComponent, hks, mischer, CW, L, y_hm, pumpe, y_he, F });
     }
 
@@ -3721,7 +3771,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     /* Umschaltventil WP + T-Stücke */
     o += renderValve({ WP, W, model, more, CK, CW, vb, supply: WP && c.wp.ventil_position === 'vorlauf' });
     if (WP && model.junctions['return-junction']) o += tee(model.junctions['return-junction'].x, model.junctions['return-junction'].y);
-    if (HK && WP) {
+    if (HK && WP && model.junctions['supply-tee']) {
       const a = model.junctions[model.connections['wp-lower-supply'].via[0]], b = model.junctions[model.connections['wp-lower-return'].via[0]];
       o += tee(a.x, a.y) + tee(b.x, b.y);
     }
@@ -3755,7 +3805,10 @@ class WarmwasserSchemaCard extends HTMLElement {
     o += renderSolarExchanger({ SO, so_on, model, F, point, bufferId, portStub, openComponent, closeComponent });
     if (FM) o += portStub(model.connections['fm-supply'].from);
     if (WP) o += portStub(model.connections['wp-upper-supply'].to) + portStub(model.connections['wp-upper-return'].from);
-    if (WP || HK) o += WP ? portStub(model.connections['wp-lower-supply'].to) + portStub(model.connections['wp-lower-return'].from) : portStub(model.connections['hk-supply'].from) + portStub(model.connections['hk-return'].to);
+    if (WP || HK) {
+      if (WP) o += portStub(model.connections['wp-lower-supply'].to) + portStub(model.connections['wp-lower-return'].from);
+      if (HK && (!WP || model.components['buffer-tank']?.ports['heating-supply'])) o += portStub(model.connections['hk-supply'].from) + portStub(model.connections['hk-return'].to);
+    }
     if (K) o += portStub(`${bufferId}.additional-supply`) + portStub(`${bufferId}.additional-return`);
     if (FM) o += portStub(model.connections['fm-return'].to);
     o += renderHeaters({ hso, hsu, geo, y_ru, y_bu, openComponent, closeComponent, F, c, more, S });
@@ -3798,7 +3851,7 @@ const LBL = {
     fm: 'Frischwassermodul', anzeigen: 'Anzeigen (auch ohne Sensoren)', durchfluss: 'Durchfluss (l/min)', weiche: 'Hydraulische Weiche',
     trinkwasser: 'Trinkwasser', zaehler: 'Wasserzähler', enthaertung: 'Enthärtung', legionellen: 'Legionellenschutz',
     letzte: 'Letzte Aufheizung', aktiv: 'Läuft gerade', tage: 'Warnung nach Tagen', fuehler: 'Speicherfühler', entity: 'Entität',
-    hoehe: 'Höhe (%)', heizkreise: 'Heizkreise', mischer: 'Mischer (-100…100)', vorlauf_soll: 'Vorlauf Soll', raum: 'Raumtemperatur',
+    hoehe: 'Höhe (%)', heizkreise: 'Heizkreise', darstellung: 'Darstellung', mischer: 'Mischer (-100…100)', vorlauf_soll: 'Vorlauf Soll', raum: 'Raumtemperatur',
     energie: 'Tagesenergie', icon: 'Symbol', farbe: 'Farbe', add: 'Hinzufügen', remove: 'Entfernen',
   },
   en: {
@@ -3815,7 +3868,7 @@ const LBL = {
     fm: 'Fresh water module', anzeigen: 'Show (even without sensors)', durchfluss: 'Flow rate (l/min)', weiche: 'Hydraulic separator',
     trinkwasser: 'Drinking water', zaehler: 'Water meter', enthaertung: 'Softener', legionellen: 'Legionella protection',
     letzte: 'Last heat-up', aktiv: 'Running now', tage: 'Warn after days', fuehler: 'Tank sensors', entity: 'Entity',
-    hoehe: 'Height (%)', heizkreise: 'Heating circuits', mischer: 'Mixer (-100…100)', vorlauf_soll: 'Flow target', raum: 'Room temperature',
+    hoehe: 'Height (%)', heizkreise: 'Heating circuits', darstellung: 'Display', mischer: 'Mixer (-100…100)', vorlauf_soll: 'Flow target', raum: 'Room temperature',
     energie: 'Daily energy', icon: 'Icon', farbe: 'Colour', add: 'Add', remove: 'Remove',
   },
 };
@@ -3827,6 +3880,7 @@ const OPT = {
     ventil_position: [['ruecklauf', 'Rücklauf'], ['vorlauf', 'Vorlauf']],
     ruecklauf_anbindung: [['gemeinsam', 'Gemeinsam'], ['getrennt', 'Getrennt']],
     kamin: [['kamin', 'Kaminofen'], ['holzvergaser', 'Holzvergaser'], ['pellet', 'Pellets'], ['gas', 'Gas'], ['oel', 'Öl'], ['fernwaerme', 'Fernwärme'], ['bhkw', 'BHKW']],
+    darstellung: [['', 'Standard'], ['einfach', 'Einfach']],
     hk: [['', '–'], ['fussboden', 'Fußbodenheizung'], ['heizkoerper', 'Heizkörper']],
   },
   en: {
@@ -3836,6 +3890,7 @@ const OPT = {
     ventil_position: [['ruecklauf', 'Return'], ['vorlauf', 'Supply']],
     ruecklauf_anbindung: [['gemeinsam', 'Combined'], ['getrennt', 'Separate']],
     kamin: [['kamin', 'Stove'], ['holzvergaser', 'Wood boiler'], ['pellet', 'Pellets'], ['gas', 'Gas'], ['oel', 'Oil'], ['fernwaerme', 'District heating'], ['bhkw', 'CHP']],
+    darstellung: [['', 'Standard'], ['einfach', 'Simple']],
     hk: [['', '–'], ['fussboden', 'Floor heating'], ['heizkoerper', 'Radiators']],
   },
 };
@@ -3916,7 +3971,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const O = this._O();
     return [
       { key: 'fuehler', icon: 'mdi:thermometer', schema: [{ type: 'grid', name: '', schema: [F_('name', sel.txt), F_('hoehe', sel.num(0, 100))] }, F_('entity', sel.ent)] },
-      { key: 'heizkreise', icon: 'mdi:radiator', schema: [{ type: 'grid', name: '', schema: [F_('name', sel.txt), F_('typ', sel.opt(O.hk))] }, ...E_('pumpe', 'mischer', 'vorlauf', 'vorlauf_soll', 'raum', 'wmz')] },
+      { key: 'heizkreise', icon: 'mdi:radiator', schema: [{ type: 'grid', name: '', schema: [F_('name', sel.txt), F_('typ', sel.opt(O.hk)), F_('darstellung', sel.opt(O.darstellung))] }, ...E_('pumpe', 'mischer', 'vorlauf', 'vorlauf_soll', 'raum', 'wmz')] },
       { key: 'energie', icon: 'mdi:lightning-bolt', schema: [{ type: 'grid', name: '', schema: [F_('name', sel.txt), F_('icon', sel.icon)] }, F_('entity', sel.ent), F_('farbe', sel.txt)] },
     ].filter(list => list.key !== 'heizkreise' || !this._config.verteiler);
   }

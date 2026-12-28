@@ -728,6 +728,42 @@ test('heating branches cannot cross the tank when the manifold is on the other s
   }
 });
 
+test('a brine pump and a direct radiator can face opposite sides of the buffer', () => {
+  const m = reloadLayout(config({
+    wp: { typ:'sole', betrieb:'sensor.wp', ventil:'sensor.valve', quelle_ein:'sensor.in', quelle_aus:'sensor.out',
+      ventil_position:'vorlauf', ruecklauf_anbindung:'gemeinsam' },
+    heizkreise: [{ typ:'heizkoerper', darstellung:'einfach', pumpe:'binary_sensor.fm', vorlauf_soll:'sensor.top' }],
+    ...at({ wp:{x:-80,y:140}, 'hot-tank':{x:287,y:-31}, 'buffer-tank':{x:287,y:208},
+      fm:{x:530,y:29}, manifolds:{x:525,y:230} })
+  }));
+  const ports = m.components['buffer-tank'].ports;
+  for (const role of ['supply', 'return']) {
+    assert.equal(ports['lower-' + role].side, 'left');
+    assert.equal(ports['heating-' + role].side, 'right');
+  }
+});
+
+test('a simple buffer circuit moves and reloads with a manual supply waypoint', () => {
+  for (const ruecklauf_anbindung of ['gemeinsam', 'getrennt']) {
+    const cfg = config({
+      wp: { typ:'sole', leistung:'sensor.wp', quelle_ein:'sensor.in', quelle_aus:'sensor.out',
+        ventil_position:'vorlauf', ruecklauf_anbindung },
+      heizkreise: [{ layout_id:'k1', typ:'heizkoerper', darstellung:'einfach',
+        pumpe:'binary_sensor.fm', vorlauf_soll:'sensor.top' }],
+      ...at({ manifolds:{ x:180, y:470 } })
+    });
+    cfg.layout.routes = { version:1, connections:{ 'hk-supply':{
+      anchors:['buffer-tank.heating-supply','manifold-primary-supply'],
+      constraints:[{ kind:'point', x:260, y:410 }]
+    } } };
+    const m = reloadLayout(cfg);
+    assert.equal(m.components.manifolds.origin.y,470);
+    assert.ok(m.layoutRoutes['hk-supply'].points.some((p,i,ps) =>
+      i && p.y === 410 && ps[i-1].y === 410 && ps[i-1].x <= 260 && p.x >= 260));
+    assert.ok(m.layoutRoutes['hk-return']);
+  }
+});
+
 test('one to six classic heating circuits and the separator move and reload', () => {
   for (let count=1; count<=6; count++) for (const weiche of [true,false]) {
     const heizkreise = Array.from({length:count}, (_,i) => ({ layout_id:'k'+i, pumpe:'binary_sensor.fm',
