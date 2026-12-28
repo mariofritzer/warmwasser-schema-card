@@ -86,7 +86,7 @@ Ein vollständiges, kommentiertes Beispiel liegt in [`examples/beispiel.yaml`](e
 | `betrieb` | Alternativ: Entität, die bei Betrieb `on` ist |
 | `vorlauf`, `ruecklauf` | Temperaturen |
 | `waerme`, `wmz`, `cop` | Wärmeleistung, Wärmemengenzähler (kWh), COP |
-| `ventil_position` | Lage des Umschaltventils: `ruecklauf` (Rücklauf; Standard, entspricht der bisherigen Darstellung) oder `vorlauf`. Mit dem Ventil im Vorlauf speist die Wärmepumpe das Ventil, das den Warmwasser- oder den Pufferspeicher lädt; die Speicher-Rückläufe führen zurück zur Wärmepumpe. Mit `heizkreise` sind getrennte Speicher erforderlich. Vor- und Rücklauf der Heizkreise erhalten automatisch eigene Anschlüsse am Puffer. `wp.wmz` ist im Vorlaufmodus nicht verfügbar. |
+| `ventil_position` | Lage des Umschaltventils: `ruecklauf` (Rücklauf; Standard, entspricht der bisherigen Darstellung) oder `vorlauf`. Mit dem Ventil im Vorlauf speist die Wärmepumpe das Ventil, das den Warmwasser- oder den Pufferspeicher lädt; die Speicher-Rückläufe führen zurück zur Wärmepumpe. Bei allen fünf Speichertypen erhalten `heizkreise` eigene Anschlüsse am Puffer bzw. in der unteren Speicherzone. `wp.wmz` ist im Vorlaufmodus nicht verfügbar. |
 | `ruecklauf_anbindung` | Mit `ventil_position: vorlauf`: `gemeinsam` (Standard) führt beide Speicher-Rückläufe vor der Wärmepumpe zusammen, `getrennt` gibt jedem Rücklauf einen eigenen Anschluss an der Wärmepumpe. |
 | `ventil` | Umschaltventil: `on`/`off`, 0–100 oder Text mit z. B. „Warmwasser“ bzw. „Heizung“. Ohne Angabe werden beide Zonen als geladen gezeigt. |
 | `ventil_oben`, `ventil_unten` | Eigene Werte von `ventil` für Warmwasser (oben) bzw. Heizung (unten), z. B. `Ladung A` / `Ladung B`. Mehrere Werte mit Komma trennen, Groß-/Kleinschreibung egal. Haben Vorrang vor der automatischen Erkennung. |
@@ -136,6 +136,8 @@ Ein vollständiges, kommentiertes Beispiel liegt in [`examples/beispiel.yaml`](e
 | `typ` | `fussboden` oder `heizkoerper` |
 
 Ein einzelner einfacher Heizkreis verbindet sich direkt mit dem Puffer. Bei mehreren Kreisen bleibt der Verteiler sichtbar und die Darstellung ist je Kreis wählbar.
+
+Im Layout-Editor wechselt der Standardverteiler ohne hydraulische Weiche beim Verschieben automatisch die Anschlussseite. VL und RL stehen am freien Ende. Liegt der Verteiler über oder unter dem Speicher, vergleicht die Karte die Leitungswege nach Länge, Bögen und Kreuzungen. Gespeicherte Wegpunkte bleiben verbindlich.
 
 ```yaml
 type: custom:warmwasser-schema-card

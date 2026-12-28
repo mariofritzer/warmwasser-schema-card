@@ -144,7 +144,6 @@ test('simple circuits work without entities and can share a manifold with a mixe
 
 test('unsupported combinations are rejected with a clear message', () => {
   const heating = [{ name: 'Kreis', pumpe: 'sensor.pump' }];
-  assert.throws(() => make({ ...supply(), speicher: { typ: 'schicht' }, heizkreise: heating }), /getrennten Speichern/);
   assert.throws(() => make({ ...supply({ wmz: 'sensor.meter' }), heizkreise: heating }), /Wärmemengenzähler/);
   assert.throws(() => make({ ...supply(), speicher: { typ: 'getrennt', trennung: 70 } }), /Trennung/);
   assert.doesNotThrow(() => make({ ...config({ wp: { ventil_position: 'ruecklauf' } }), heizkreise: heating }));

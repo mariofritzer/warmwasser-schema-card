@@ -238,7 +238,7 @@ function buildTankSection(c, builder, geometry) {
     tank.lowerSupply = p(buffer, 'lower-supply', 206, ru, 'right', 'supply', [198, ru - 6, 14, 12], 'heating-water', 'right');
     tank.lowerReturn = p(buffer, 'lower-return', 206, bu, 'right', 'return', [198, bu - 6, 14, 12], 'heating-water', 'right');
   }
-  if (wp && hk && c.wp.ventil_position === 'vorlauf' && c.typ === 'getrennt') {
+  if (wp && hk && c.wp.ventil_position === 'vorlauf') {
     tank.hkSupply = p(buffer, 'heating-supply', 206, ru + 18, 'right', 'supply', [198, ru + 12, 14, 12], 'heating-water', 'right');
     tank.hkReturn = p(buffer, 'heating-return', 206, bu - 18, 'right', 'return', [198, bu - 24, 14, 12], 'heating-water', 'right');
   }
@@ -316,8 +316,8 @@ function buildFreshWaterSection(builder, geometry, hot, tank) {
 // Supply valve feeds either tank. Returns may join before the pump.
 function buildSupplyValve(c, builder, geometry, tank, w, v, ws) {
   const { p, junction, connection } = builder;
-  const { hk, ym, bu } = geometry;
-  if (hk && c.typ !== 'getrennt') throw new Error('wp.ventil_position: vorlauf wird mit Heizkreisen nur bei getrennten Speichern unterstützt / heating circuits require separate tanks.');
+  const { ym, bu } = geometry;
+  if (c.verteiler && c.typ !== 'getrennt') throw new Error('wp.ventil_position: vorlauf erfordert beim flexiblen Verteiler getrennte Speicher / the flexible distributor requires separate tanks with a supply valve.');
   if (c.wp.wmz) throw new Error('wp.ventil_position: vorlauf wird mit Wärmemengenzähler (wmz) noch nicht unterstützt / is not supported with a heat meter yet.');
   const separate = c.wp.ruecklauf_anbindung === 'getrennt', yr = ym + 26, ys = ym + 44;
   if (yr + 24 > bu) throw new Error('wp.ventil_position: vorlauf passt nicht bei dieser Trennung (speicher.trennung zu hoch) / does not fit this tank split (speicher.trennung too high).');
@@ -502,6 +502,22 @@ function buildHeatingCircuitsSection(c, builder, geometry, tank) {
   }
 }
 
+// Set the inlet ends of the classic manifold in a routed layout.
+function setManifoldSide(model, side) {
+  const rail = model.components.manifolds;
+  const ports = rail.ports;
+  // Both bars have the same endpoints; the legacy drawing has a staggered return.
+  ports['return-right'].x = ports['supply-right'].x;
+  for (const kind of ['supply', 'return']) {
+    const edge = model.connections[`manifold-${kind}`];
+    const primary = model.junctions[`manifold-primary-${kind}`];
+    primary.x = rail.origin.x + ports[`${kind}-${side}`].x;
+    primary.y = rail.origin.y + ports[`${kind}-${side}`].y;
+    edge.via.sort((a, b) => model.junctions[a].x - model.junctions[b].x);
+  }
+  model.manifoldSide = side;
+}
+
 // Painted bodies and rails exclude circuit endpoints and text.
 function resolveHeatingGeometry(model) {
   const bodies = [], rails = [];
@@ -684,7 +700,7 @@ function finishDiagramModel(c, builder, geometry, hot, buffer) {
 // Mirror only symmetric ports with two supported sides.
 const PORT_SIDES = {
   'hot-tank': ['fm-supply', 'fm-return', 'wp-supply', 'wp-return'], 'buffer-tank': ['lower-supply', 'lower-return', 'heating-supply', 'heating-return'],
-  tank: ['fm-supply', 'wp-supply', 'wp-return', 'lower-supply', 'lower-return'], fm: ['supply', 'return'],
+  tank: ['fm-supply', 'wp-supply', 'wp-return', 'lower-supply', 'lower-return', 'heating-supply', 'heating-return'], fm: ['supply', 'return'],
   wp: ['lower-supply', 'return', 'return-lower', 'valve-supply'], valve: ['wp'],
 };
 // Turning the valve also moves its upper and lower ports.
@@ -962,6 +978,11 @@ function layoutViewBox(model, routes, legend, legionella = false) {
   const add = (x, y, width = 0, height = 0) => { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x + width); maxY = Math.max(maxY, y + height); };
   for (const b of Object.values(model.components)) if (!b.boundary) add(b.origin.x + b.bounds.x, b.origin.y + b.bounds.y, b.bounds.width, b.bounds.height);
   for (const area of model.heatingAreas || []) add(area.x, area.y, area.width, area.height);
+  if (model.manifoldSide) {
+    const rail = model.components.manifolds;
+    // Include the VL/RL labels on the free end even at the edge of the card.
+    add(rail.origin.x + (model.manifoldSide === 'left' ? rail.ports['supply-right'].x + 20 : -20), rail.origin.y);
+  }
   const boundary = model.components['domestic-boundary'];
   if (boundary) add(boundary.origin.x - 60, boundary.origin.y - 8, boundary.bounds.width + 120, 22);
   const d = model.legendOffset || { x: 0, y: 0 };
@@ -1175,7 +1196,72 @@ function compileLayoutBranches(model, routes) {
   if (!parts.manifolds) return compile(8);
   const a = at(edges['hk-supply'].from), b = at(edges['hk-supply'].to);
   const d = at(edges['hk-return'].from), e = at(edges['hk-return'].to);
-  const buffer = parts['buffer-tank'];
+  const buffer = parts['buffer-tank'] || parts.tank;
+  // Try the facing end first. With horizontal overlap, compare both ends.
+  const rail = parts.manifolds;
+  if (!parts.separator && parts['heating-circuit-0'] && !parts['heating-circuit-0'].simple) {
+    const left = rail.origin.x, right = left + rail.ports['supply-right'].x;
+    const facing = left > buffer.origin.x + buffer.bounds.width ? 'left' : right < buffer.origin.x ? 'right' : null;
+    const saved = [b.x, d.x, rail.ports['return-right'].x];
+    const tee = !!model.junctions['supply-tee'];
+    const outlet = ref => buffer.ports[ref.split('.')[1]]?.direction === 'left' ? -1 : 1;
+    let best;
+    for (const side of facing === 'left' ? ['left', 'right'] : ['right', 'left']) {
+      setManifoldSide(model, side);
+      const sign = side === 'left' ? -1 : 1;
+      edges['hk-supply'].endDirection = edges['hk-return'].startDirection = side;
+      const tryPair = (supply, ret) => {
+        if ((supply.at(-2).x - b.x) * sign <= 0 || (ret[1].x - d.x) * sign <= 0) return;
+        const count = batch.length;
+        add('hk-supply', supply);
+        add('hk-return', ret);
+        const result = compile(5);
+        batch.length = count;
+        if (result.status !== 'routed') return;
+        const { score } = layoutRouteCost(result.routes, (_, ps) => dist(ps[0], ps.at(-1)));
+        if (!best || score < best.score) best = {side, result, score};
+      };
+      // A clear gap lets both pipes run straight across with a single offset.
+      const gap = (a.x - b.x) * sign;
+      if (!tee && gap >= 32 && (e.x - d.x) * sign >= 32) {
+        const sx = b.x + sign * Math.round(gap * 0.6);
+        const rx = d.x + sign * Math.round((e.x - d.x) * sign * 0.4);
+        tryPair([a, {x:sx,y:a.y}, {x:sx,y:b.y}, b], [d, {x:rx,y:d.y}, {x:rx,y:e.y}, e]);
+      }
+      if (best && facing) break;
+      // When both ends point the same way, keep both bends outside the pair.
+      if (!tee && outlet(edges['hk-supply'].from) === sign && outlet(edges['hk-return'].to) === sign) {
+        const outside = sign * Math.max(sign * a.x, sign * b.x);
+        for (const gap of [24, 48, 80]) {
+          const sx = outside + sign * (gap + (b.y > a.y ? 20 : 0));
+          const rx = outside + sign * (gap + (b.y > a.y ? 0 : 20));
+          tryPair([a,{x:sx,y:a.y},{x:sx,y:b.y},b], [d,{x:rx,y:d.y},{x:rx,y:e.y},e]);
+        }
+      }
+      // Pass above or below the tank and approach the bars from outside.
+      for (const offset of [18, 38]) {
+        const sx = tee ? a.x : a.x + outlet(edges['hk-supply'].from) * (offset + 18);
+        const rx = tee ? e.x : e.x + outlet(edges['hk-return'].to) * offset;
+        const above = d.y < buffer.origin.y;
+        const y = above ? buffer.origin.y - offset : buffer.origin.y + buffer.bounds.height + offset;
+        const v = y + (above ? -18 : 18);
+        const x = b.x + sign * 18, z = d.x + sign * 36;
+        tryPair([a,{x:sx,y:a.y},{x:sx,y},{x,y},{x,y:b.y},b],
+          [d,{x:z,y:d.y},{x:z,y:v},{x:rx,y:v},{x:rx,y:e.y},e]);
+      }
+      if (best && facing) break;
+    }
+    if (best) {
+      setManifoldSide(model, best.side);
+      edges['hk-supply'].endDirection = edges['hk-return'].startDirection = best.side;
+      return best.result;
+    }
+    // Preserve the existing top approach for constrained layouts.
+    setManifoldSide(model, 'right');
+    [b.x, d.x, rail.ports['return-right'].x] = saved;
+    edges['hk-supply'].endDirection = edges['hk-return'].startDirection = 'top';
+    delete model.manifoldSide;
+  }
   if (buffer?.ports['heating-supply']) {
     const branch = parts['heating-circuit-0'];
     if (branch?.simple && !parts['heating-circuit-1'] && !parts.separator &&
@@ -1510,10 +1596,18 @@ function layoutVariant(c, parsed, flip) {
   const center = (b) => b.origin.x + b.bounds.width / 2, fmCenter = fm ? center(fm) : Infinity, wp = model.components.wp;
   model.fmLeft = flip.fm ?? fmCenter < center(hot);          // tank fm ports on the left
   model.wpLeft = wp ? flip.wp ?? center(wp) < center(hot) : false;   // tank heat-pump ports on the left
+  const heatingSide = tank => {
+    if (rail.origin.x > tank.origin.x + tank.bounds.width) return 'right';
+    if (rail.origin.x + rail.bounds.width < tank.origin.x) return 'left';
+    // Keep saved paths and the compact circuit on their original tank side.
+    if (directHeatingCircuit(c.heizkreise) || model.manualRoutes['hk-supply'] || model.manualRoutes['hk-return'])
+      return model.wpLeft ? 'left' : 'right';
+    return wp && !model.wpLeft ? 'left' : 'right';
+  };
   const auto = (id, name) => id === 'fm' ? (flip.fmSide ?? (model.fmLeft ? 'right' : 'left'))
     : id === 'wp' ? (model.wpLeft ? 'right' : 'left')
     : id === 'valve' ? parsed.ports[`${id}.${name}`] ?? flip.plan?.valveSide ?? (center(wp) < center(model.components.valve) ? 'left' : 'right')
-    : id === 'buffer-tank' && name.startsWith('heating-') && model.components.manifolds.origin.x > center(model.components[id]) ? 'right'
+    : rail && !c.verteiler && !c.weiche && (name.startsWith('heating-') || (!wp && name.startsWith('lower-'))) ? heatingSide(model.components[id])
     : name.startsWith('fm-') ? (model.fmLeft ? 'left' : 'right') : (model.wpLeft ? 'left' : 'right');
   for (const [id, comp] of Object.entries(model.components)) for (const [name, port] of Object.entries(comp.ports)) {
     if (!port.sides) continue;
@@ -1550,7 +1644,9 @@ function layoutVariant(c, parsed, flip) {
     if (!id.startsWith('sensor-')) continue;
     const tank = model.components[b.parent], sides = Object.values(tank.ports).filter((p) => p.sides).map((p) => p.side);
     const heater = Object.values(model.components).some((h) => /-heater$/.test(h.id) && h.parent === tank.id);
-    const right = !heater && (sides.length ? sides.filter((s) => s === 'left').length > sides.filter((s) => s === 'right').length
+    // Keep probes clear of the two heating stubs when charging and draw use opposite sides.
+    const draw = tank.ports['heating-supply'];
+    const right = !heater && (draw && draw.side !== tank.ports['lower-supply'].side ? draw.side === 'left' : sides.length ? sides.filter((s) => s === 'left').length > sides.filter((s) => s === 'right').length
       : fmCenter < tank.origin.x + tank.bounds.width / 2);
     const dx = right ? tank.origin.x + tank.bounds.width - b.origin.x : 0;   // right plates start at the tank edge
     if (right) { b.side = 'right'; b.bounds = { ...b.bounds, x: dx }; }
@@ -2869,13 +2965,16 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
   if (model.layoutRouting) {
     o += primaryPipe('hk-return', '', CK, fl1, tf) + primaryPipe('hk-supply', '', CW, fl1, tf);
     if (hs.to === 'heating-circuit-0.supply') return o;
-  } else if (model.components['buffer-tank']?.ports['heating-supply']) {
+  } else if (hs.from.endsWith('.heating-supply')) {
     // Cross the two valve branches and the charging return without joining them.
     const sx = 295, rx = 268;
-    const turn = W8 ? 380 : 400;
-    const supplyEnd = W8 ? `V${sink.y}H306A6 6 0 0 1 318 ${sink.y}H${sink.x}` : `V${sink.y}`;
-    const returnStart = W8 ? `H312V${turn}` : `V${turn}`;
-    o += rohr(`M${back.x} ${back.y}${returnStart}H${sx + 6}A6 6 0 0 1 ${sx - 6} ${turn}H${rx}V${y_bu + 6}A6 6 0 0 1 ${rx} ${y_bu - 6}V${backEnd.y}H${backEnd.x}`, CK, fl1, tf);
+    const sharedFM = FM && !!model.components.tank;
+    const turn = W8 ? 380 : sharedFM ? 409 : 400;
+    const crossFM = x => sharedFM ? `V381A9 9 0 0 0 ${x} 399` : '';
+    const supplyEnd = crossFM(sx) + (W8 ? `V${sink.y}H306A6 6 0 0 1 318 ${sink.y}H${sink.x}` : `V${sink.y}`);
+    const up = x => sharedFM ? `V399A9 9 0 0 1 ${x} 381` : '';
+    const returnStart = W8 ? `H312${up(312)}V${turn}` : `V${turn}`;
+    o += rohr(`M${back.x} ${back.y}${returnStart}H${sx + 6}A6 6 0 0 1 ${sx - 6} ${turn}H${rx}${W8 ? '' : up(rx)}V${y_bu + 6}A6 6 0 0 1 ${rx} ${y_bu - 6}V${backEnd.y}H${backEnd.x}`, CK, fl1, tf);
     o += rohr(`M${source.x} ${source.y}H219A6 6 0 0 1 231 ${source.y}H244A6 6 0 0 1 256 ${source.y}H${sx}V${y_bu - 6}A6 6 0 0 1 ${sx} ${y_bu + 6}${supplyEnd}`, CW, fl1, tf);
   } else {
     const jmp = (x) => (FM ? `399A9 9 0 0 0 ${x} 381` : '381');
@@ -2904,6 +3003,7 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
       o += rohr(`M${bypassStart.x} ${bypassStart.y}H${bypass.x}${bypass.y !== bypassStart.y ? `V${bypass.y}` : ''}`, CK, x.on && x.a < 0.96, 1 / Math.max(1 - x.a, 0.04));
     } else o += rohr(`M${rx} ${a.y}V${b.y}${b.x !== rx ? `H${b.x}` : ''}`, CK, x.on);
   }
+  const farthest = model.manifoldSide === 'left' ? Math.max : Math.min;
   const railAnimation = (from, to, edge, y) => {
     const nodes = [point(edge.from), ...edge.via.map((id) => model.junctions[id]), point(edge.to)];
     const vertices = [nodes[0]];
@@ -2921,7 +3021,7 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
   };
   o += verteiler(model.connections['manifold-return'], CK);
   if (akt.length) {
-    const i = akt[aktReturn.indexOf(Math.min(...aktReturn))], from = model.junctions[`manifold-return-${i}`], to = model.junctions['manifold-primary-return'];
+    const i = akt[aktReturn.indexOf(farthest(...aktReturn))], from = model.junctions[`manifold-return-${i}`], to = model.junctions['manifold-primary-return'];
     o += `<path d="${railAnimation(from, to, model.connections['manifold-return'], y_rv)}" class="w3" style="${td}"/>`;
   }
   for (const [i, x] of hks.entries()) {
@@ -2943,7 +3043,7 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
   }
   o += verteiler(model.connections['manifold-supply'], CW);
   if (akt.length) {
-    const i = akt[aktSupply.indexOf(Math.min(...aktSupply))], from = model.junctions['manifold-primary-supply'], to = model.junctions[`manifold-supply-${i}`];
+    const i = akt[aktSupply.indexOf(farthest(...aktSupply))], from = model.junctions['manifold-primary-supply'], to = model.junctions[`manifold-supply-${i}`];
     o += `<path d="${railAnimation(from, to, model.connections['manifold-supply'], y_vv)}" class="w3" style="${td}"/>`;
   }
   return o;
@@ -3787,7 +3887,11 @@ class WarmwasserSchemaCard extends HTMLElement {
     if (!routes) o += extra + heating;
     if (HK) {
       const y_hm = 482 + dyw, y_he = 548 + dyw;
-      if (!directHeatingCircuit(hks)) o += `<text x="${bx1 - 8}" y="${y_vv + 3}" font-size="7.5" class="we ws" font-weight="600">VL</text><text x="${bx1 - 8}" y="${y_rv + 3}" font-size="7.5" class="we ws" font-weight="600">RL</text>`;
+      if (!directHeatingCircuit(hks)) {
+        const labelX = model.manifoldSide === 'left' ? point('manifolds.supply-right').x + 8 : bx1 - 8;
+        const anchor = model.manifoldSide === 'left' ? 'ws' : 'we ws';
+        o += `<text x="${labelX}" y="${y_vv + 3}" font-size="7.5" class="${anchor}" font-weight="600">VL</text><text x="${labelX}" y="${y_rv + 3}" font-size="7.5" class="${anchor}" font-weight="600">RL</text>`;
+      }
       o += renderHeatingCircuits({ W8, c, model, more, S, openComponent, closeComponent, hks, mischer, CW, L, y_hm, pumpe, y_he, F });
     }
 
@@ -3832,7 +3936,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     if (WP) o += portStub(model.connections['wp-upper-supply'].to) + portStub(model.connections['wp-upper-return'].from);
     if (WP || HK) {
       if (WP) o += portStub(model.connections['wp-lower-supply'].to) + portStub(model.connections['wp-lower-return'].from);
-      if (HK && (!WP || model.components['buffer-tank']?.ports['heating-supply'])) o += portStub(model.connections['hk-supply'].from) + portStub(model.connections['hk-return'].to);
+      if (HK && (!WP || model.components[bufferId].ports['heating-supply'])) o += portStub(model.connections['hk-supply'].from) + portStub(model.connections['hk-return'].to);
     }
     if (K) o += portStub(`${bufferId}.additional-supply`) + portStub(`${bufferId}.additional-return`);
     if (FM) o += portStub(model.connections['fm-return'].to);
