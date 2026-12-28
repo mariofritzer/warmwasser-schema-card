@@ -103,10 +103,48 @@ test('the heat pump draws its connection stubs for the variant', () => {
   assert.equal(separate, combined + 1);
 });
 
+test('buffer draw is independent of hot water charging with a brine pump and fresh water module', () => {
+  for (const ruecklauf_anbindung of ['gemeinsam', 'getrennt']) for (const darstellung of [undefined, 'einfach']) {
+    const cfg = { ...supply({ typ: 'sole', quelle_ein: 'sensor.qi', quelle_aus: 'sensor.qo', ruecklauf_anbindung }),
+      heizkreise: [{ typ: 'heizkoerper', darstellung, pumpe: 'sensor.request', vorlauf_soll: 'sensor.target' }] };
+    const m = make(cfg)._model, edges = m.connections;
+    assert.equal(edges['hk-supply'].from, 'buffer-tank.heating-supply');
+    assert.equal(edges['hk-return'].to, 'buffer-tank.heating-return');
+    assert.notEqual(edges['hk-supply'].from, edges['wp-lower-supply'].to);
+    assert.notEqual(edges['hk-return'].to, edges['wp-lower-return'].from);
+    assert.equal(edges['fm-return'].to, 'hot-tank.fm-return');
+    for (const running of ['on', 'off']) {
+      const draw = request => render(cfg, { ...baseStates, 'binary_sensor.run': state(running),
+        'sensor.request': state(request), 'sensor.target': state(32.7) });
+      const flows = html => [...html.matchAll(/<path d="([^"]+)" class="w3"/g)].map(match => match[1]);
+      const on = draw('on'), off = draw('off');
+      assert.doesNotMatch(on, /NaN|undefined|Infinity/);
+      assert.match(on, /32[.,]7/);
+      assert.ok(flows(on).length >= flows(off).length + 2);
+      for (const path of flows(off)) assert.ok(flows(on).includes(path));
+    }
+  }
+});
+
+test('simple circuits work without entities and can share a manifold with a mixed circuit', () => {
+  const simple = { typ: 'fussboden', darstellung: 'einfach' };
+  const cfg = { ...supply(), heizkreise: [simple] };
+  assert.ok(make(cfg)._model.components['heating-circuit-0']);
+  assert.notEqual(render(cfg), render({ ...cfg, heizkreise: [{ ...simple, typ: 'heizkoerper' }] }));
+  const devices = { pumpe: 'binary_sensor.run', mischer: 'sensor.mix' };
+  const mixed = { ...cfg, heizkreise: [{ ...simple, ...devices }, devices] };
+  const m = make(mixed)._model;
+  for (const name of ['heating-pump', 'heating-mixer']) {
+    assert.ok(!m.components[name + '-0']);
+    assert.ok(m.components[name + '-1']);
+  }
+  assert.ok(!m.connections['heating-bypass-0'] && m.connections['heating-bypass-1']);
+  assert.doesNotMatch(render(mixed), /NaN|undefined|Infinity/);
+});
+
 test('unsupported combinations are rejected with a clear message', () => {
   const heating = [{ name: 'Kreis', pumpe: 'sensor.pump' }];
-  assert.throws(() => make({ ...supply(), heizkreise: heating }), /Heizkreisen noch nicht unterstützt/);
-  assert.throws(() => make({ ...supply({ wmz: 'sensor.meter' }) }), /Wärmemengenzähler/);
+  assert.doesNotThrow(() => make({ ...supply({ wmz: 'sensor.meter' }), heizkreise: heating }));
   assert.throws(() => make({ ...supply(), speicher: { typ: 'getrennt', trennung: 70 } }), /Trennung/);
   assert.doesNotThrow(() => make({ ...config({ wp: { ventil_position: 'ruecklauf' } }), heizkreise: heating }));
 });
@@ -129,4 +167,15 @@ test('reviewed drawings keep their markup', () => {
   const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
   assert.deepEqual(Object.keys(fixture).sort(), Object.keys(variants).sort());
   for (const [name, cfg] of Object.entries(variants)) assert.equal(hash(render(cfg)), fixture[name], name);
+});
+
+test('heat meter is on the common supply before the valve', () => {
+  for (const typ of ['getrennt','trennblech','schicht','kombi','hygiene']) {
+    const cfg = config({typ, fm: !['kombi','hygiene'].includes(typ), wp:{typ:'sole', ventil_position:'vorlauf', wmz:'sensor.meter'}, heizkreise:[{pumpe:'sensor.pump'}]});
+    const card = make(cfg, {...baseStates,'sensor.meter': state(125.4,'kWh')});
+    assert.deepEqual(plain(card._model.connections['wp-valve-supply'].via), ['wp-meter-point']);
+    assert.match(card._render(), /sensor\.meter/);
+    assert.match(card._render(), /125[.,]4/);
+    assert.doesNotMatch(card._render(), /NaN|undefined|Infinity/);
+  }
 });

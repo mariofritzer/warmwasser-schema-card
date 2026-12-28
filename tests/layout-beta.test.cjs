@@ -719,12 +719,104 @@ function reloadLayout(cfg) {
   return model;
 }
 
-test('heating branches cannot cross the tank when the manifold is on the other side', () => {
+test('a manifold follows the facing tank ports without crossing the tank', () => {
   for (const [typ,id,y] of [['schicht','tank',14], ['getrennt','buffer-tank',203]]) {
-    const { card } = render({ speicher:{typ}, heizkreise:[{ pumpe:'sensor.pump', mischer:'sensor.mixer' }],
+    const m = reloadLayout({ speicher:{typ}, heizkreise:[{ pumpe:'sensor.pump', mischer:'sensor.mixer' }],
       ...at({ [id]:{ x:472,y } }) });
-    assert.equal(card._layoutResult.code, 'pipe-obstacle');
-    assert.ok(card._layoutResult.detail.related.includes('hk-supply'));
+    assert.equal(m.manifoldSide, 'right');
+    for (const key of ['hk-supply','hk-return'])
+      assert.ok(m.layoutRoutes[key].points.every(p => p.x < 472));
+  }
+});
+
+for (const typ of ['getrennt','trennblech','schicht','kombi','hygiene']) {
+  test('standard manifold changes ends when dragged across ' + typ, () => {
+    const split = typ === 'getrennt';
+    const tanks = split ? { 'hot-tank':{x:287,y:-31}, 'buffer-tank':{x:287,y:208} } : {tank:{x:287,y:14}};
+    const heizkreise = [{pumpe:'binary_sensor.fm',typ:'heizkoerper'}, {pumpe:'sensor.wp',typ:'fussboden'}];
+    const cfg = config({ heizkreise, ...(['kombi','hygiene'].includes(typ) ? {fm:undefined} : {}) }, typ);
+    for (const [x,side] of [[525,'left'],[-120,'right']]) {
+      const components = { ...tanks, manifolds:{x,y:230}, ...(cfg.fm ? {fm:{x:530,y:29}} : {}) };
+      for (const wp of [undefined, { typ:'sole', betrieb:'sensor.wp', ventil:'sensor.valve',
+          quelle_ein:'sensor.in', quelle_aus:'sensor.out', ventil_position:'vorlauf' }]) {
+        const m = reloadLayout({...cfg,wp,...at({...components,...(wp ? {wp:{x:x>0 ? -80 : 800,y:140}} : {})})});
+        const rail = m.components.manifolds;
+        assert.equal(m.manifoldSide,side);
+        assert.equal(rail.ports['supply-right'].x,rail.ports['return-right'].x);
+        for (const role of ['supply','return']) {
+          const points = m.layoutRoutes['hk-' + role].points;
+          const end = role === 'supply' ? points.at(-1) : points[0];
+          assert.equal(end.x,x + rail.ports[role + '-' + side].x);
+          const via = m.connections['manifold-' + role].via;
+          assert.equal(side === 'left' ? via[0] : via.at(-1),'manifold-primary-' + role);
+        }
+      }
+    }
+  });
+}
+
+test('standard manifold below the tank and a saved waypoint beside it survive reload', () => {
+  for (const typ of ['getrennt','trennblech']) {
+    const tanks = typ === 'getrennt' ? { 'hot-tank':{x:287,y:-31}, 'buffer-tank':{x:287,y:208} } : {tank:{x:287,y:14}};
+    const cfg = config({ wp:{typ:'sole', betrieb:'sensor.wp', ventil:'sensor.valve', ventil_position:'vorlauf',
+        quelle_ein:'sensor.in', quelle_aus:'sensor.out'}, heizkreise:[{pumpe:'binary_sensor.fm',typ:'heizkoerper'}],
+      ...at({...tanks, wp:{x:-80,y:140}, fm:{x:530,y:29}, manifolds:{x:200,y:480}}) }, typ);
+    assert.equal(reloadLayout(cfg).manifoldSide,'right');
+    cfg.layout.components.manifolds = {x:525,y:230};
+    cfg.layout.routes = {version:1,connections:{'hk-supply':{constraints:[{kind:'point',x:470,y:210}]}}};
+    const m = reloadLayout(cfg);
+    assert.equal(m.manifoldSide,'left');
+    assert.ok(m.layoutRoutes['hk-supply'].points.some((p,i,ps) => {
+      if (!i) return false;
+      const q = ps[i-1];
+      return (p.x-470)*(q.x-470) <= 0 && (p.y-210)*(q.y-210) <= 0;
+    }));
+  }
+});
+
+test('a brine pump and a direct radiator can face opposite sides of the buffer', () => {
+  const m = reloadLayout(config({
+    wp: { typ:'sole', betrieb:'sensor.wp', ventil:'sensor.valve', quelle_ein:'sensor.in', quelle_aus:'sensor.out',
+      ventil_position:'vorlauf', ruecklauf_anbindung:'gemeinsam' },
+    heizkreise: [{ typ:'heizkoerper', darstellung:'einfach', pumpe:'binary_sensor.fm', vorlauf_soll:'sensor.top' }],
+    ...at({ wp:{x:-80,y:140}, 'hot-tank':{x:287,y:-31}, 'buffer-tank':{x:287,y:208},
+      fm:{x:530,y:29}, manifolds:{x:525,y:230} })
+  }));
+  const ports = m.components['buffer-tank'].ports;
+  for (const role of ['supply', 'return']) {
+    assert.equal(ports['lower-' + role].side, 'left');
+    assert.equal(ports['heating-' + role].side, 'right');
+    const route = m.layoutRoutes['hk-' + role];
+    const points = role === 'supply' ? route.points : [...route.points].reverse();
+    const radiator = m.components['heating-circuit-0'];
+    const end = radiator.ports[role];
+    assert.equal(points.length, 3, 'one bend between the buffer and the radiator');
+    assert.equal(points[1].y, points[0].y);
+    assert.equal(points[1].x, radiator.origin.x + end.x);
+    assert.equal(points[2].x, points[1].x);
+    assert.equal(points[2].y, radiator.origin.y + end.y);
+    assert.equal(route.crossings.length, 0);
+  }
+});
+
+test('a simple buffer circuit moves and reloads with a manual supply waypoint', () => {
+  for (const ruecklauf_anbindung of ['gemeinsam', 'getrennt']) {
+    const cfg = config({
+      wp: { typ:'sole', leistung:'sensor.wp', quelle_ein:'sensor.in', quelle_aus:'sensor.out',
+        ventil_position:'vorlauf', ruecklauf_anbindung },
+      heizkreise: [{ layout_id:'k1', typ:'heizkoerper', darstellung:'einfach',
+        pumpe:'binary_sensor.fm', vorlauf_soll:'sensor.top' }],
+      ...at({ manifolds:{ x:180, y:470 } })
+    });
+    cfg.layout.routes = { version:1, connections:{ 'hk-supply':{
+      anchors:['buffer-tank.heating-supply','manifold-primary-supply'],
+      constraints:[{ kind:'point', x:260, y:410 }]
+    } } };
+    const m = reloadLayout(cfg);
+    assert.equal(m.components.manifolds.origin.y,470);
+    assert.ok(m.layoutRoutes['hk-supply'].points.some((p,i,ps) =>
+      i && p.y === 410 && ps[i-1].y === 410 && ps[i-1].x <= 260 && p.x >= 260));
+    assert.ok(m.layoutRoutes['hk-return']);
   }
 });
 
@@ -818,4 +910,26 @@ test('locking a following source keeps it in place when the pump moves', () => {
     'heat-source': source, wp: { x: pump.x + 120, y: pump.y - 40 } } } }).card;
   assert.equal(card._layoutResult.status, 'applied');
   assert.deepEqual(plain(card._drawnModel.components['heat-source'].origin), source);
+});
+
+test('supply valve meter follows the shared pipe in a moved heating layout', () => {
+  const cfg = config({wp:{typ:'sole', betrieb:'sensor.wp', ventil:'sensor.valve', ventil_position:'vorlauf', wmz:'sensor.meter', quelle_ein:'sensor.in', quelle_aus:'sensor.out'},
+    heizkreise:[{pumpe:'binary_sensor.fm',typ:'heizkoerper'}],
+    ...at({wp:{x:-80,y:140},'hot-tank':{x:287,y:-31},'buffer-tank':{x:287,y:208},fm:{x:530,y:29},manifolds:{x:525,y:230}})});
+  const m = reloadLayout(cfg), j = m.junctions['wp-meter-point'], ps = m.layoutRoutes['wp-valve-supply'].points;
+  assert.ok(m.connections['wp-valve-supply'].via.includes('wp-meter-point'));
+  assert.ok(ps.slice(1).some((b,i) => (j.x-ps[i].x)*(j.x-b.x)<=0 && (j.y-ps[i].y)*(j.y-b.y)<=0));
+});
+
+test('supply meter clears the pump and valve on either side with both return variants', () => {
+  for (const x of [-215, 500]) for (const ruecklauf_anbindung of ['gemeinsam', 'getrennt']) {
+    const m = reloadLayout(withSupplyValve({ wp: { x, y: 150 } }, { wmz: 'sensor.wp', ruecklauf_anbindung }));
+    const { wp, valve, 'wp-meter': meter } = m.components;
+    const [left, right] = x < 0 ? [wp, valve] : [valve, wp];
+    const labelLeft = meter.origin.x + meter.bounds.x;
+    assert.ok(labelLeft >= left.origin.x + left.bounds.width + 6);
+    assert.ok(labelLeft + meter.bounds.width <= right.origin.x - 6);
+    assert.deepEqual(plain(m.connections['wp-valve-supply'].via), ['wp-meter-point']);
+    assert.ok(!m.connections['wp-upper-supply'].via.includes('wp-meter-point'));
+  }
 });

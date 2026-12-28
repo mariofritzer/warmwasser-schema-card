@@ -86,7 +86,7 @@ Ein vollständiges, kommentiertes Beispiel liegt in [`examples/beispiel.yaml`](e
 | `betrieb` | Alternativ: Entität, die bei Betrieb `on` ist |
 | `vorlauf`, `ruecklauf` | Temperaturen |
 | `waerme`, `wmz`, `cop` | Wärmeleistung, Wärmemengenzähler (kWh), COP |
-| `ventil_position` | Lage des Umschaltventils: `ruecklauf` (Rücklauf; Standard, entspricht der bisherigen Darstellung) oder `vorlauf`. Mit dem Ventil im Vorlauf speist die Wärmepumpe das Ventil, das den Warmwasser- oder den Pufferspeicher lädt; die Speicher-Rückläufe führen zurück zur Wärmepumpe. Noch nicht zusammen mit Heizkreisen oder `wmz` möglich. |
+| `ventil_position` | Lage des Umschaltventils: `ruecklauf` (Rücklauf; Standard, entspricht der bisherigen Darstellung) oder `vorlauf`. Mit dem Ventil im Vorlauf speist die Wärmepumpe das Ventil, das den Warmwasser- oder den Pufferspeicher lädt; die Speicher-Rückläufe führen zurück zur Wärmepumpe. Bei allen fünf Speichertypen erhalten `heizkreise` eigene Anschlüsse am Puffer bzw. in der unteren Speicherzone. Der optionale Wärmemengenzähler `wp.wmz` sitzt im gemeinsamen Vorlauf zwischen Wärmepumpe und Umschaltventil. |
 | `ruecklauf_anbindung` | Mit `ventil_position: vorlauf`: `gemeinsam` (Standard) führt beide Speicher-Rückläufe vor der Wärmepumpe zusammen, `getrennt` gibt jedem Rücklauf einen eigenen Anschluss an der Wärmepumpe. |
 | `ventil` | Umschaltventil: `on`/`off`, 0–100 oder Text mit z. B. „Warmwasser“ bzw. „Heizung“. Ohne Angabe werden beide Zonen als geladen gezeigt. |
 | `ventil_oben`, `ventil_unten` | Eigene Werte von `ventil` für Warmwasser (oben) bzw. Heizung (unten), z. B. `Ladung A` / `Ladung B`. Mehrere Werte mit Komma trennen, Groß-/Kleinschreibung egal. Haben Vorrang vor der automatischen Erkennung. |
@@ -130,9 +130,31 @@ Ein vollständiges, kommentiertes Beispiel liegt in [`examples/beispiel.yaml`](e
 |---|---|
 | `name` | Beschriftung |
 | `pumpe` | `on` oder Wert > 0 = läuft |
+| `darstellung` | Mit `einfach` erscheint nur der Heizkörper oder die Heizschlange mit Messwerten, ohne Pumpensymbol, Mischer und Bypass. `pumpe` steuert weiterhin die Animation. Ohne diese Option bleibt die bisherige Darstellung erhalten. |
 | `mischer` | −100 = nur Rücklauf, 0 = halb/halb, 100 = nur Puffer |
 | `vorlauf`, `vorlauf_soll`, `raum`, `wmz` | Vorlauf, Vorlauf-Soll, Raumtemperatur, Wärmemengenzähler |
 | `typ` | `fussboden` oder `heizkoerper` |
+
+Ein einzelner einfacher Heizkreis verbindet sich direkt mit dem Puffer. Bei mehreren Kreisen bleibt der Verteiler sichtbar und die Darstellung ist je Kreis wählbar.
+
+Im Layout-Editor wechselt der Standardverteiler ohne hydraulische Weiche beim Verschieben automatisch die Anschlussseite. VL und RL stehen am freien Ende. Liegt der Verteiler über oder unter dem Speicher, vergleicht die Karte die Leitungswege nach Länge, Bögen und Kreuzungen. Gespeicherte Wegpunkte bleiben verbindlich.
+
+```yaml
+type: custom:warmwasser-schema-card
+speicher:
+  typ: getrennt
+wp:
+  typ: sole
+  betrieb: binary_sensor.wp
+  ventil: sensor.ventil
+  ventil_position: vorlauf
+  ruecklauf_anbindung: gemeinsam
+heizkreise:
+  - typ: heizkoerper
+    darstellung: einfach
+    pumpe: binary_sensor.hk
+    vorlauf_soll: sensor.hk_soll
+```
 
 ## Entwicklung des Komponentenmodells
 

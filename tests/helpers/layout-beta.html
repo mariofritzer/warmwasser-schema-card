@@ -583,6 +583,12 @@
       await drag('wp', 120, 120);
       check('WP meter moves with the supply', card._layoutResult?.status === 'applied' &&
         card._drawnModel.connections['wp-upper-supply'].via.includes('wp-meter-point'), layout());
+      install(base('getrennt', { wp: { ventil_position: 'vorlauf', wmz: 'sensor.wp', leistung: 'sensor.wp' } }));
+      await drag('wp', 170, 0);
+      install(config);
+      check('meter stays before the supply valve after dragging and reloading', config.layout?.components.wp.x === 500 &&
+        card._layoutResult?.status === 'applied' &&
+        card._drawnModel.connections['wp-valve-supply'].via.includes('wp-meter-point'), layout());
       install(base('schicht', { heizkreise: [{ pumpe: 'sensor.wp' }] }));
       await drag('manifolds', 0, 60);
       check('heating circuits move as a group', !!config.layout?.components.manifolds && !!config.heizkreise[0].layout_id && card._layoutResult?.status === 'applied', layout());
