@@ -318,7 +318,6 @@ function buildSupplyValve(c, builder, geometry, tank, w, v, ws) {
   const { p, junction, connection } = builder;
   const { ym, bu } = geometry;
   if (c.verteiler && c.typ !== 'getrennt') throw new Error('wp.ventil_position: vorlauf erfordert beim flexiblen Verteiler getrennte Speicher / the flexible distributor requires separate tanks with a supply valve.');
-  if (c.wp.wmz) throw new Error('wp.ventil_position: vorlauf wird mit Wärmemengenzähler (wmz) noch nicht unterstützt / is not supported with a heat meter yet.');
   const separate = c.wp.ruecklauf_anbindung === 'getrennt', yr = ym + 26, ys = ym + 44;
   if (yr + 24 > bu) throw new Error('wp.ventil_position: vorlauf passt nicht bei dieser Trennung (speicher.trennung zu hoch) / does not fit this tank split (speicher.trennung too high).');
   const wr = p(w, 'return', 326, yr, 'left', 'return', [322, yr - 6, 10, 12], 'heating-water', 'left');
@@ -327,6 +326,11 @@ function buildSupplyValve(c, builder, geometry, tank, w, v, ws) {
   const vu = p(v, 'lower', 262, ym + 14, 'bottom', 'supply');
   const vw = p(v, 'wp', 277, ym, 'right', 'supply');
   connection('wp-valve-supply', ws, vw);
+  if (c.wp.wmz) {
+    const meter = builder.component('wp-meter', 319, 133, 12, 12, w);
+    meter.connectionId = 'wp-valve-supply';
+    builder.connections[meter.connectionId].via.push(junction('wp-meter-point', 325, 139, meter, 'heating-water', 'meter'));
+  }
   connection('wp-upper-supply', vo, tank.wpSupply);
   connection('wp-lower-supply', vu, tank.lowerSupply);
   if (separate) {
@@ -354,7 +358,8 @@ function buildHeatPumpSection(c, builder, geometry, tank) {
     connection('wp-upper-supply', ws, tank.wpSupply);
     if (c.wp.wmz) {
       const meter = component('wp-meter', 294, 94, 12, 12, w);
-      connections['wp-upper-supply'].via.push(junction('wp-meter-point', 300, 100, meter, 'heating-water', 'meter'));
+      meter.connectionId = 'wp-upper-supply';
+      connections[meter.connectionId].via.push(junction('wp-meter-point', 300, 100, meter, 'heating-water', 'meter'));
     }
     connection('wp-upper-return', tank.wpReturn, vo);
     connection('wp-valve-return', vw, wr);
@@ -1417,17 +1422,20 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
       return;
     }
     if (meter) {
-      const pipe = routes['wp-upper-supply'], points = pipe.points.slice();
+      const meterRoute = meter.connectionId;
+      const pipe = routes[meterRoute], points = pipe.points.slice();
       normalizeDirectedPolyline(points, []);
       meter.boundary = false;
       const j = model.junctions['wp-meter-point'];
       let placed = false;
       for (let i = 1; i < points.length && !placed; i++) {
         const a = points[i-1], b = points[i], length = Math.abs(b.x-a.x)+Math.abs(b.y-a.y);
-        for (let n = 22; n <= length-22; n += 5) {
+        // On a horizontal valve feed, keep the full 48-unit label clear of the pump.
+        const start = meterRoute === 'wp-valve-supply' && a.y === b.y ? 30 : 22;
+        for (let n = start; n <= length-22; n += 5) {
           meter.origin.x = a.x + Math.sign(b.x-a.x)*n - 6; meter.origin.y = a.y + Math.sign(b.y-a.y)*n - 6;
           if (pipe.crossings.some(k => Math.hypot(k.point.x-j.x,k.point.y-j.y)<20)) continue;
-          const constraints = parsed.routes?.['wp-upper-supply'];
+          const constraints = parsed.routes?.[meterRoute];
           if (constraints && manualSectionConflict(points, [j], constraints) >= 0) continue;
           // Reserve the entire value and unit independently of the live reading.
           const positions = a.x === b.x ? [[-60,-5],[12,-5]] : [[-24,-22],[-24,12]];
@@ -1440,14 +1448,14 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
             const left = Math.min(-6,dx), top = Math.min(-6,dy);
             meter.bounds = { x:left+6, y:top+6, width:Math.max(6,dx+48)-left, height:Math.max(6,dy+10)-top };
             if (layoutCollision(c, model)) continue;
-            meter.label = { x:300+dx+48, y:100+dy+8 };
+            meter.label = { x:meter.baseOrigin.x + 6 + dx + 48, y:meter.baseOrigin.y + 6 + dy + 8 };
             placed = true; break;
           }
           if (placed) break;
         }
       }
       if (!placed) { failure ??= 'meter-clearance'; return; }
-      model.connections['wp-upper-supply'].via.push(j.id);
+      model.connections[meterRoute].via.push(j.id);
     }
     if (parsed.routes) for (const [route, constraints] of Object.entries(parsed.routes)) {
       const points = routes[route]?.points;
@@ -1524,7 +1532,8 @@ function layoutVariant(c, parsed, flip) {
   const collector = model.components['solar-collector'];
   if (collector && model.components['additional-heat'] && !parsed.components['solar-collector'])
     collector.origin.x = Math.min(collector.origin.x, model.components['additional-heat'].origin.x - collector.bounds.width - 20);
-  if (model.components['wp-meter']) model.connections['wp-upper-supply'].via = [];
+  const meter = model.components['wp-meter'];
+  if (meter) model.connections[meter.connectionId].via = [];
   // Unpinned valves follow the pump horizontally and tank returns vertically.
   const pump = model.components.wp, valve = model.components.valve;
   // In layouts, feed the supply valve from the pump side.
@@ -1537,8 +1546,8 @@ function layoutVariant(c, parsed, flip) {
   }
   if (pump && valve && (parsed.components.wp || flip.plan) && !parsed.components.valve) {
     const tank = model.components[c.typ === 'getrennt' ? 'hot-tank' : 'tank'];
-    // A straight supply feed leaves more room for the FM return.
-    const gap = supplyValve ? 40 : pump.baseOrigin.x - (valve.baseOrigin.x + valve.bounds.width);
+    // The outlet projects 4 units. Leave 60 for a 48-unit reading and two 6-unit margins.
+    const gap = supplyValve ? (c.wp.wmz ? 64 : 40) : pump.baseOrigin.x - (valve.baseOrigin.x + valve.bounds.width);
     const left = pump.origin.x + pump.bounds.width / 2 < tank.origin.x + tank.bounds.width / 2;
     valve.origin.x = left ? pump.origin.x + pump.bounds.width + gap : pump.origin.x - gap - valve.bounds.width;
     valve.origin.y = valve.baseOrigin.y + tank.origin.y - tank.baseOrigin.y;
@@ -2823,7 +2832,7 @@ function renderPrimaryPipes({ primaryPipe, FM, WP, model, point, F, fm_on, c, SP
     // With the valve in the supply the heat pump supply runs down at x=325; keep clear of it.
     const returnX = WP && c.wp.ventil_position === 'vorlauf' ? 300 : simpleReturn ? 280 : WP && (ft.y > 108 || c.wp.wmz) ? 322 : 315;
     // Cross on the straight leg, detouring below its meter if needed.
-    const returnDetour = WP && ft.y <= 147 && !!c.wp.wmz;
+    const returnDetour = WP && c.wp.ventil_position !== 'vorlauf' && ft.y <= 147 && !!c.wp.wmz;
     const detourY = Math.max(155, ft.y + 32);
     const fmRuecklauf = SPLIT
       ? returnDetour
@@ -3286,9 +3295,12 @@ function energyState(c, NUM) {
 function renderHeatMeters({ WP, W, K, FM, SPLIT, model, point, y_ru, more, zaehlerSym, NUM, U, openComponent, closeComponent }) {
   let o = '';
   if (WP && W.wmz) {
-    const label = model.components['wp-meter'].label || { x:292, y:FM && SPLIT ? Math.min(103, point(model.connections['fm-return'].to).y - 15) : 103 };
+    const meter = model.components['wp-meter'];
+    const label = meter.label || (meter.connectionId === 'wp-valve-supply'
+      ? { x:355, y:118 }
+      : { x:292, y:FM && SPLIT ? Math.min(103, point(model.connections['fm-return'].to).y - 15) : 103 });
     const value = `${r1(NUM(W.wmz))} ${esc(U(W.wmz, 'kWh'))}`;
-    o += openComponent('wp-meter') + `<g${more(W.wmz)}>${zaehlerSym(300, 100)}<text x="${label.x}" y="${label.y}" font-size="8" class="we wt wv"${fitLabel(model, value, 9, 48)}>${value}</text></g>` + closeComponent('wp-meter');
+    o += openComponent('wp-meter') + `<g${more(W.wmz)}>${zaehlerSym(meter.baseOrigin.x + 6, meter.baseOrigin.y + 6)}<text x="${label.x}" y="${label.y}" font-size="8" class="we wt wv"${fitLabel(model, value, 9, 48)}>${value}</text></g>` + closeComponent('wp-meter');
   }
   if (K && K.wmz) o += openComponent('additional-meter') + `<g${more(K.wmz)}>${zaehlerSym(-30, y_ru)}<text x="-30" y="${y_ru - 11}" font-size="8" class="wc wt wv">${r1(NUM(K.wmz))} ${esc(U(K.wmz, 'kWh'))}</text></g>` + closeComponent('additional-meter');
   return o;

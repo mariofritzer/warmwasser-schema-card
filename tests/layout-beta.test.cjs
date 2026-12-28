@@ -911,3 +911,25 @@ test('locking a following source keeps it in place when the pump moves', () => {
   assert.equal(card._layoutResult.status, 'applied');
   assert.deepEqual(plain(card._drawnModel.components['heat-source'].origin), source);
 });
+
+test('supply valve meter follows the shared pipe in a moved heating layout', () => {
+  const cfg = config({wp:{typ:'sole', betrieb:'sensor.wp', ventil:'sensor.valve', ventil_position:'vorlauf', wmz:'sensor.meter', quelle_ein:'sensor.in', quelle_aus:'sensor.out'},
+    heizkreise:[{pumpe:'binary_sensor.fm',typ:'heizkoerper'}],
+    ...at({wp:{x:-80,y:140},'hot-tank':{x:287,y:-31},'buffer-tank':{x:287,y:208},fm:{x:530,y:29},manifolds:{x:525,y:230}})});
+  const m = reloadLayout(cfg), j = m.junctions['wp-meter-point'], ps = m.layoutRoutes['wp-valve-supply'].points;
+  assert.ok(m.connections['wp-valve-supply'].via.includes('wp-meter-point'));
+  assert.ok(ps.slice(1).some((b,i) => (j.x-ps[i].x)*(j.x-b.x)<=0 && (j.y-ps[i].y)*(j.y-b.y)<=0));
+});
+
+test('supply meter clears the pump and valve on either side with both return variants', () => {
+  for (const x of [-215, 500]) for (const ruecklauf_anbindung of ['gemeinsam', 'getrennt']) {
+    const m = reloadLayout(withSupplyValve({ wp: { x, y: 150 } }, { wmz: 'sensor.wp', ruecklauf_anbindung }));
+    const { wp, valve, 'wp-meter': meter } = m.components;
+    const [left, right] = x < 0 ? [wp, valve] : [valve, wp];
+    const labelLeft = meter.origin.x + meter.bounds.x;
+    assert.ok(labelLeft >= left.origin.x + left.bounds.width + 6);
+    assert.ok(labelLeft + meter.bounds.width <= right.origin.x - 6);
+    assert.deepEqual(plain(m.connections['wp-valve-supply'].via), ['wp-meter-point']);
+    assert.ok(!m.connections['wp-upper-supply'].via.includes('wp-meter-point'));
+  }
+});

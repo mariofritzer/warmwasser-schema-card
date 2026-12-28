@@ -144,7 +144,7 @@ test('simple circuits work without entities and can share a manifold with a mixe
 
 test('unsupported combinations are rejected with a clear message', () => {
   const heating = [{ name: 'Kreis', pumpe: 'sensor.pump' }];
-  assert.throws(() => make({ ...supply({ wmz: 'sensor.meter' }), heizkreise: heating }), /Wärmemengenzähler/);
+  assert.doesNotThrow(() => make({ ...supply({ wmz: 'sensor.meter' }), heizkreise: heating }));
   assert.throws(() => make({ ...supply(), speicher: { typ: 'getrennt', trennung: 70 } }), /Trennung/);
   assert.doesNotThrow(() => make({ ...config({ wp: { ventil_position: 'ruecklauf' } }), heizkreise: heating }));
 });
@@ -167,4 +167,15 @@ test('reviewed drawings keep their markup', () => {
   const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
   assert.deepEqual(Object.keys(fixture).sort(), Object.keys(variants).sort());
   for (const [name, cfg] of Object.entries(variants)) assert.equal(hash(render(cfg)), fixture[name], name);
+});
+
+test('heat meter is on the common supply before the valve', () => {
+  for (const typ of ['getrennt','trennblech','schicht','kombi','hygiene']) {
+    const cfg = config({typ, fm: !['kombi','hygiene'].includes(typ), wp:{typ:'sole', ventil_position:'vorlauf', wmz:'sensor.meter'}, heizkreise:[{pumpe:'sensor.pump'}]});
+    const card = make(cfg, {...baseStates,'sensor.meter': state(125.4,'kWh')});
+    assert.deepEqual(plain(card._model.connections['wp-valve-supply'].via), ['wp-meter-point']);
+    assert.match(card._render(), /sensor\.meter/);
+    assert.match(card._render(), /125[.,]4/);
+    assert.doesNotMatch(card._render(), /NaN|undefined|Infinity/);
+  }
 });
