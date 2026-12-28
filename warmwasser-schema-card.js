@@ -1177,6 +1177,28 @@ function compileLayoutBranches(model, routes) {
   const d = at(edges['hk-return'].from), e = at(edges['hk-return'].to);
   const buffer = parts['buffer-tank'];
   if (buffer?.ports['heating-supply']) {
+    const branch = parts['heating-circuit-0'];
+    if (branch?.simple && !parts['heating-circuit-1'] && !parts.separator &&
+        branch.origin.x > a.x && branch.origin.y > e.y && buffer.ports['heating-supply'].side === 'right' &&
+        buffer.ports['heating-return'].side === 'right') {
+      // The upper supply must reach the outer port to avoid crossing the return.
+      // Keep the group anchor for saved layouts and retry the old lanes if blocked.
+      const count = batch.length, supply = edges['hk-supply'], ret = edges['hk-return'];
+      const oldSupply = supply.to, oldReturn = ret.from;
+      const { supply:inlet, return:outlet } = branch.ports;
+      [inlet.x, outlet.x] = [outlet.x, inlet.x];
+      supply.to = 'heating-circuit-0.supply';
+      ret.from = 'heating-circuit-0.return';
+      const target = at(supply.to), start = at(ret.from);
+      add('hk-supply', [a, {x:target.x, y:a.y}, target]);
+      add('hk-return', [start, {x:start.x, y:e.y}, e]);
+      const direct = compile(5);
+      if (direct.status === 'routed') return direct;
+      batch.length = count;
+      [inlet.x, outlet.x] = [outlet.x, inlet.x];
+      supply.to = oldSupply;
+      ret.from = oldReturn;
+    }
     // Approach a circuit beside the buffer from above, otherwise pass below
     // the tank. Reverse the lane order when turning upwards.
     const lane = (name, distance) => buffer.ports[name].side === 'left' ? -distance : distance;
@@ -1456,6 +1478,7 @@ function layoutVariant(c, parsed, flip) {
       sep.origin.x += rail.origin.x - rail.baseOrigin.x - (model.components['heat-source'] ? 6 : 0);
       sep.origin.y += rail.origin.y - rail.baseOrigin.y;
     }
+    if (directHeatingCircuit(c.heizkreise) && !c.verteiler) model.components['heating-circuit-0'].simple = true;
     const rows = c.heizkreise.map(h => ({ typ:h.typ, zeilen:[h.vorlauf || h.vorlauf_soll, h.raum, h.wmz].filter(Boolean) }));
     model.heatingAreas = [...resolveHeatingGeometry(model).bodies, ...resolveHeatingEndpointGeometry(model, rows),
       ...(c.verteiler ? resolveDistributorGeometry(model, c.verteiler.anschluesse) : [])];
@@ -2845,6 +2868,7 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
   const tf = 1 / Math.max(hk_fl, 0.04), fl1 = hk_fl > 0.04;
   if (model.layoutRouting) {
     o += primaryPipe('hk-return', '', CK, fl1, tf) + primaryPipe('hk-supply', '', CW, fl1, tf);
+    if (hs.to === 'heating-circuit-0.supply') return o;
   } else if (model.components['buffer-tank']?.ports['heating-supply']) {
     // Cross the two valve branches and the charging return without joining them.
     const sx = 295, rx = 268;
@@ -3280,7 +3304,8 @@ function renderHeatingCircuits({ W8, c, model, more, S, openComponent, closeComp
       o += `<g${more(x.pumpe)}>${pumpe(b.origin.x + 10, b.origin.y + 10, 'd', x.on)}</g>`;
     }
     o += openComponent(`heating-circuit-${i}`);
-    o += `<path d="M${sx - 4} ${y_he - 9}l4 4 4-4M${drawX + 12} ${y_he - 5}l4-4 4 4" class="wa"/>`;
+    const inletX = branch.baseOrigin.x + branch.ports.supply.x, outletX = branch.baseOrigin.x + branch.ports.return.x;
+    o += `<path d="M${inletX - 4} ${y_he - 9}l4 4 4-4M${outletX - 4} ${y_he - 5}l4-4 4 4" class="wa"/>`;
     o += `<text x="${drawX}" y="${y_he + 16}" font-size="10" class="wc wt${x.on ? '' : ' wv'}"${x.on ? ` fill="${F.aktiv}"` : ''}>${esc(x.name)}</text>`;
     let y = y_he + 28;
     for (const z of x.zeilen) { o += `<text x="${drawX}" y="${y}" font-size="8.5" class="wc ws wx" data-more="${esc(z.e)}">${esc(z.t)}</text>`; y += 12; }

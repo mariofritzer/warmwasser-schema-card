@@ -740,6 +740,16 @@ test('a brine pump and a direct radiator can face opposite sides of the buffer',
   for (const role of ['supply', 'return']) {
     assert.equal(ports['lower-' + role].side, 'left');
     assert.equal(ports['heating-' + role].side, 'right');
+    const route = m.layoutRoutes['hk-' + role];
+    const points = role === 'supply' ? route.points : [...route.points].reverse();
+    const radiator = m.components['heating-circuit-0'];
+    const end = radiator.ports[role];
+    assert.equal(points.length, 3, 'one bend between the buffer and the radiator');
+    assert.equal(points[1].y, points[0].y);
+    assert.equal(points[1].x, radiator.origin.x + end.x);
+    assert.equal(points[2].x, points[1].x);
+    assert.equal(points[2].y, radiator.origin.y + end.y);
+    assert.equal(route.crossings.length, 0);
   }
 });
 
