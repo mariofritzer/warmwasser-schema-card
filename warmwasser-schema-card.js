@@ -1464,6 +1464,7 @@ function layoutDiagramModel(c, base = diagramModel(c), force = false) {
       if (index >= 0) { failure = 'route-conflict'; detail = {route,index}; return; }
     }
     const cost = layoutBatchCost(model, routes, geometry);
+    model.layoutRouteScore = cost.score;
     model.layoutRoutes = routes;   // reused by the renderer
     if (!best || cost.score < best.cost.score) best = { model, cost };
   };
@@ -4056,6 +4057,7 @@ const aufraeumen = (o) => {
 class WarmwasserSchemaCardEditor extends HTMLElement {
   setConfig(config) {
     this._cancelLayoutDrag?.();
+    this._endOptimization?.();
     const c = { ...config };
     if (Array.isArray(c.fuehler)) c.fuehler = c.fuehler.map((f) => (Array.isArray(f) ? aufraeumen({ name: f[0], entity: f[1], hoehe: f[2] }) : { ...f }));
     if (c.weiche === true) c.weiche = { anzeigen: true };
@@ -4826,12 +4828,152 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     const escape = e => {
       e.preventDefault();
       e.stopPropagation();
-      if (this._cancelLayoutDrag) this._cancelLayoutDrag();
+      if (this._endOptimization) this._endOptimization();
+      else if (this._cancelLayoutDrag) this._cancelLayoutDrag();
       else toggle();
     };
     dialog.addEventListener('cancel', escape);
     dialog.addEventListener('keydown', e => { if (e.key === 'Escape') escape(e); });
   }
+  async _optimizeLayout(move, active, status) {
+    const current = this._preview._drawnModel;
+    const de = this._layoutDe(), components = current.components;
+    let bestScore = current.layoutRouteScore, best = null, bestResult = null;
+    const originalLayout = this._config.layout;
+    const locked = new Set(originalLayout.locked || []);
+    const candidates = [], seen = new Set([JSON.stringify(originalLayout)]);
+    const candidate = (changes = {}, ports = {}) => {
+      const layout = JSON.parse(JSON.stringify(originalLayout));
+      layout.version = 2;
+      for (const [id, point] of Object.entries(changes)) {
+        if (locked.has(id) || !components[id] || !point) continue;
+        layout.components ||= {};
+        // A member anchor already represents the manifold group.
+        if (id === 'manifolds' && Object.values(components).some(b => b.layoutId && Object.hasOwn(layout.components, b.layoutId))) continue;
+        layout.components[id] = point;
+      }
+      if (Object.keys(ports).length) layout.ports = {...layout.ports, ...ports};
+      const key = JSON.stringify(layout);
+      if (!seen.has(key)) { seen.add(key); candidates.push(layout); }
+    };
+    const pump = components.wp, hot = components['hot-tank'], buffer = components['buffer-tank'];
+    const right = c => c.origin.x + c.bounds.x + c.bounds.width;
+    const left = c => c.origin.x + c.bounds.x;
+    const bottom = c => c.origin.y + c.bounds.y + c.bounds.height;
+    // Keep the valve on the pump side facing the buffer, with room for a meter.
+    const facingRight = pump && buffer && pump.origin.x < buffer.origin.x;
+    const valves = pump && buffer && components.valve ? [85, 30].map(gap => ({
+      x: facingRight ? right(pump)+gap : left(pump)-components.valve.bounds.width-gap,
+      y: buffer.origin.y-30
+    })) : [];
+    for (const valve of valves) candidate({valve});
+    if (move) {
+      // Place the module outside the tank pair, leaving the space between them for pipes.
+      const fm = hot && components.fm && {
+        x: !buffer || hot.origin.x >= buffer.origin.x ? right(hot)+80 : left(hot)-components.fm.bounds.width-80,
+        y: hot.origin.y
+      };
+      const manifolds = buffer && components.manifolds && {
+        x: facingRight ? right(buffer)+8 : left(buffer)-components.manifolds.bounds.width-8,
+        y: bottom(buffer)+56
+      };
+      if (fm) candidate({fm});
+      if (manifolds) candidate({manifolds});
+      if (fm && manifolds) candidate({fm,manifolds});
+      if (valves.length && (fm || manifolds)) candidate({fm,manifolds,valve:valves[0]});
+    }
+    for (const id of ['fm','wp']) {
+      if (locked.has(id)) continue;
+      const refs = Object.entries(components[id]?.ports || {}).filter(([,p]) => p.sides?.left && p.sides?.right).map(([name]) => `${id}.${name}`);
+      if (!refs.length || refs.some(ref => originalLayout.ports?.[ref]?.mode === 'manual')) continue;
+      for (const side of ['left','right']) {
+        if (refs.every(ref => components[id].ports[ref.split('.')[1]].side === side)) continue;
+        candidate({}, Object.fromEntries(refs.map(ref => [ref,{mode:'manual',side}])));
+      }
+    }
+    for (const [i, layout] of candidates.entries()) {
+      status.textContent = (de ? 'Prüfe Variante ' : 'Checking option ') + (i + 1) + ' / ' + candidates.length;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (!active()) return;
+      const result = this._layoutProbe(this._layoutConfig(layout));
+      const value = result.card?._drawnModel?.layoutRouteScore;
+      if (result.status === 'applied' && value < bestScore) {
+        bestScore = value; best = layout; bestResult = result;
+      }
+    }
+    if (!best) return;
+    const metrics = model => {
+      let length = 0, bends = 0, bridges = 0;
+      for (const route of Object.values(model.layoutRoutes)) {
+        const points = route.points.slice();
+        normalizeDirectedPolyline(points, []);
+        for (let i = 1; i < points.length; i++) length += dist(points[i-1], points[i]);
+        bends += points.length - 2;
+        bridges += route.crossings.filter(c => c.bridge).length;
+      }
+      return [Math.round(length), bends, bridges];
+    };
+    const before = metrics(current), after = metrics(bestResult.card._drawnModel);
+    const labels = de ? ['Länge (SVG)', 'Bögen', 'Kreuzungen'] : ['Length (SVG)', 'Bends', 'Crossings'];
+    status.textContent = (de ? 'Vorschau' : 'Preview') + '\n' +
+      labels.map((label,i) => label + '  ' + before[i] + ' → ' + after[i]).join('\n');
+    this._layoutPreview(this._layoutConfig(best), bestResult);
+    return best;
+  }
+
+  _optimizerControls(box, de) {
+    const start = box.querySelector('[data-optimize]'), move = box.querySelector('[data-optimize-move]');
+    const accept = box.querySelector('[data-optimize-accept]'), cancel = box.querySelector('[data-optimize-cancel]');
+    const status = box.querySelector('[data-optimize-status]');
+    const busy = on => {
+      start.hidden = on;
+      move.disabled = on;
+      cancel.hidden = !on;
+      accept.hidden = true;
+      for (const node of box.querySelectorAll('.preview,.layout-history,.pipe-mode,.layout-options > :not(.optimizer)')) node.inert = on;
+    };
+    start.addEventListener('click', async () => {
+      this._cancelLayoutDrag?.();
+      if (!Number.isFinite(this._preview._drawnModel?.layoutRouteScore)) {
+        status.textContent = de ? 'Zuerst ein gültiges Layout anordnen.' : 'Arrange a valid layout first.';
+        return;
+      }
+      const original = JSON.stringify(this._config);
+      let draft;
+      const finish = (message = '') => {
+        this._endOptimization = null;
+        accept.onclick = null;
+        busy(false);
+        status.textContent = message;
+        if (draft) this._layoutPreview();
+      };
+      this._endOptimization = finish;
+      const active = () => this._endOptimization === finish && box.isConnected && JSON.stringify(this._config) === original;
+      busy(true);
+      cancel.focus();
+      try {
+        draft = await this._optimizeLayout(move.checked, active, status);
+        if (!active()) {
+          if (this._endOptimization === finish) finish();
+          return;
+        }
+        if (!draft) return finish(de ? 'Keine bessere gültige Variante gefunden.' : 'No better valid option found.');
+        accept.hidden = false;
+        accept.onclick = () => {
+          if (!active()) return finish();
+          const layout = draft;
+          draft = null;
+          finish();
+          this._layoutSet(layout);
+        };
+      } catch (error) {
+        if (active()) finish(de ? 'Optimierung fehlgeschlagen.' : 'Optimization failed.');
+        console.error(error);
+      }
+    });
+    cancel.addEventListener('click', () => this._endOptimization?.());
+  }
+
   _layoutEditor(host) {
     const de = this._layoutDe();
     this._undo ||= []; this._redo ||= [];
@@ -4847,7 +4989,13 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       `<button type="button" data-cmd="zoom-in" aria-label="${de ? 'Vergrößern' : 'Zoom in'}">+</button>` +
       `<button type="button" data-cmd="fullscreen" aria-haspopup="dialog"></button></div>` +
       `<label class="pipe-mode">${de?'Bearbeiten':'Edit'} <select data-layout-mode><option value="devices">${de?'Bauteile':'Devices'}</option><option value="pipes">${de?'Leitungen':'Pipes'}</option></select></label></div>` +
-      `<div class="preview"></div><div class="layout-options"><div data-pipe-controls hidden>` +
+      `<div class="preview"></div><div class="layout-options">` +
+      `<div class="optimizer"><button type="button" data-optimize>${de?'Leitungswege optimieren':'Optimize pipe routes'}</button>` +
+      `<label><input type="checkbox" data-optimize-move> ${de?'Auch Frischwassermodul und Heizkreisgruppe verschieben':'Also move the fresh water module and heating group'}</label>` +
+      `<div role="status" data-optimize-status></div>` +
+      `<button type="button" data-optimize-accept hidden>${de?'Übernehmen':'Accept'}</button> ` +
+      `<button type="button" data-optimize-cancel hidden>${de?'Abbrechen':'Cancel'}</button></div>` +
+      `<div data-pipe-controls hidden>` +
       `<label>${de?'Leitung':'Pipe'} <select data-pipe-select></select></label>` +
       `<label>${de?'Gerade':'Run'} <select data-pipe-run></select></label>` +
       `<div><button type="button" data-pipe-action="add">${de?'Wegpunkt setzen':'Add waypoint'}</button>` +
@@ -4933,6 +5081,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       box.querySelector('[data-cmd="zoom-in"]').disabled = this._zoom >= zooms.at(-1);
     };
     applyZoom();
+    this._optimizerControls(box, de);
     this._layoutFullscreen(box, applyZoom);
     box.addEventListener('click', (ev) => {
       const cmd = ev.target.closest?.('button')?.dataset.cmd;
@@ -5072,6 +5221,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   }
 
   _fire() {
+    this._endOptimization?.();
     const cfg = aufraeumen({ ...this._config });
     // Do not clean up or silently drop invalid user constraints during unrelated edits.
     if (Object.hasOwn(this._config,'layout')) cfg.layout = this._config.layout;
@@ -5090,6 +5240,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   }
 
   _build() {
+    this._endOptimization?.();
     if (!this._config) return;
     const L = this._L();
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
@@ -5114,6 +5265,11 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       .layout-selection{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.layout-selection label{white-space:nowrap}
       .layout-buttons{display:flex;gap:6px;flex-wrap:wrap}.layout-ports{display:flex;gap:12px;flex-wrap:wrap;margin-top:6px}
       .valve-upper{display:block;margin-top:10px}
+      .optimizer{padding-bottom:12px;margin-bottom:12px;border-bottom:1px solid var(--divider-color,#ccc)}
+      .optimizer label{display:block;font-size:14px;line-height:1.4;margin-top:8px}
+      .optimizer [role=status]{white-space:pre-line;line-height:1.5;font-size:14px;font-variant-numeric:tabular-nums}
+      .optimizer [role=status]:not(:empty){margin:10px 0}
+      .optimizer [data-optimize],.optimizer [data-optimize-accept]{color:var(--primary-color,#03a9f4)}
       .layout-status{margin:8px 0;min-height:1.4em}
       .preview{user-select:none}.preview>*{display:block;min-width:0}
       .layout-zoom{display:flex;gap:6px;justify-content:flex-end;margin-bottom:6px}.layout-zoom button{padding:4px 10px;min-width:36px}
