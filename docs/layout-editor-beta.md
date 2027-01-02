@@ -58,6 +58,21 @@ wählt Warmwasser- und Pufferspeicher gemeinsam aus.
   Während des Ziehens bricht **Esc** zuerst die Bewegung ab. Änderungen bleiben
   im Entwurf und lassen sich im normalen HA-Dialog speichern oder verwerfen.
 
+### Erst Bauteile platzieren
+
+Deaktiviere **Leitungswege anzeigen**, um die Bauteile auch im Vollbild ohne
+Rohrberechnung zu verschieben. Punkte markieren die Anschlüsse. Sperren und
+Kollisionsprüfung bleiben aktiv. Gespeicherte Wegpunkte bleiben erhalten.
+
+**Schalte die Leitungswege vor dem Speichern wieder ein.** Erst dann prüft
+der Editor die Verbindungen und übergibt die neuen Positionen an Home Assistant.
+Findet er keinen passenden Weg, bleiben die Positionen als lokaler Entwurf
+sichtbar. Wenn der Router eine betroffene Leitung meldet, verbindet eine
+rot gestrichelte Hilfslinie ihre Anschlüsse. Sie zeigt keinen Rohrverlauf.
+Verschiebe die Bauteile oder nutze **Rückgängig**, bis die Leitungen
+wieder erscheinen. Dann kannst du auch einzelne Leitungen bearbeiten.
+Der Schalter gilt nur im Editor und ändert die YAML-Konfiguration nicht.
+
 ### Leitungen bearbeiten
 
 Unter **Bearbeiten** auf **Leitungen** wechseln. Erst beim Auswählen einer
@@ -335,6 +350,20 @@ and the buffer tank together.
   appear on the right or below the diagram on small screens. **Exit full screen**
   or **Esc** restores the previous zoom. During a drag, **Esc** cancels the drag
   first. Changes stay in the draft until you save or cancel in the HA dialog.
+
+### Place devices first
+
+Turn off **Show pipe routes** to move devices without calculating pipe routes.
+This also works in full screen. Dots mark the connections. Locks and collision
+checks remain active, and the editor keeps saved waypoints.
+
+**Turn routes back on before saving.** The editor checks the connections
+before sending the new positions to Home Assistant. If routing fails, the
+positions stay visible as a local draft. When the router identifies a failed
+connection, a dashed red line links its ports. This is a guide only.
+Move devices or use **Undo** until
+the pipes reappear. You can then edit individual pipes again.
+The toggle only affects the editor and adds no YAML setting.
 
 ### Editing pipes
 

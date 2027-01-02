@@ -494,6 +494,34 @@
     async function selftest() {
       const out = [], check = (name, ok, detail = '') => { out.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' ' + detail : ''}`); document.getElementById('result').textContent = 'PROGRESS ' + out.join(' | '); };
       install(base('getrennt'));
+      const routesToggle = () => editor.shadowRoot.querySelector('[data-show-routes]');
+      const previewRoot = () => editor._preview.shadowRoot;
+      let published = 0;
+      editor.addEventListener('config-changed', () => published++);
+      check('routes start visible', routesToggle()?.checked);
+      routesToggle().click();
+      check('hiding routes shows ports without publishing', !published && !!previewRoot().querySelector('[data-placement-ports] circle'));
+      await drag('fm', 40, 60);
+      check('placement stays local', !published && editor._preview._drawnModel.components.fm.origin.x === 380);
+      editor.shadowRoot.querySelector('[data-cmd="fullscreen"]').click();
+      routesToggle().click();
+      check('showing routes in fullscreen publishes checked placement once', published === 1 &&
+        config.layout?.components?.fm?.x === 380 && !previewRoot().querySelector('[data-placement-ports]') &&
+        card._layoutResult?.status === 'applied');
+      editor.shadowRoot.querySelector('[data-cmd="fullscreen"]').click();
+      install(base('getrennt'));
+      routesToggle().click();
+      const left = {mode:'manual', side:'left'}, right = {mode:'manual', side:'right'};
+      editor._layoutSet({version:2, components:{fm:{x:0,y:-120}}, ports:{
+        'fm.supply':right, 'fm.return':right, 'hot-tank.fm-supply':left, 'hot-tank.fm-return':left
+      }});
+      routesToggle().click();
+      check('failed route keeps draft and marks the connection', !config.layout &&
+        editor._preview._drawnModel.components.fm.origin.y === -120 &&
+        !!previewRoot().querySelector('[data-failed-pipe]'));
+      editor.shadowRoot.querySelector('[data-cmd="undo"]').click();
+      check('undo restores routing', !previewRoot().querySelector('[data-placement-ports]') && !config.layout);
+      install(base('getrennt'));
       const fm = () => config.layout?.components?.fm, layout = () => JSON.stringify(config.layout ?? null);
       await drag('fm', 40, 60);   // canonical origin (340,14)
       check('drag fm emits a V2 layout', config.layout?.version === 2 && fm()?.x === 380 && fm()?.y === 74, layout());

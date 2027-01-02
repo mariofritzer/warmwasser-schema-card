@@ -1367,10 +1367,15 @@ function swapValveBranches(model) {
   model.valveSwapped = true;
 }
 
-function layoutDiagramModel(c, base = diagramModel(c), force = false) {
+function layoutDiagramModel(c, base = diagramModel(c), force = false, placementOnly = false) {
   const parsed = parseLayout(c, base);
   if (parsed.status) return parsed;
   if (!force && !parsed.valveUpper && !Object.keys(parsed.components).length && !Object.keys(parsed.ports).length && !Object.keys(parsed.routes || {}).length) return { status: 'none' };
+  if (placementOnly) {
+    const model = layoutVariant(c, parsed, {});
+    const overlap = layoutCollision(c, model);
+    return overlap ? { status: 'unsupported', code: 'collision', detail: overlap } : { status: 'applied', model };
+  }
   // Prefer facing ports. Try mirrored variants where positions overlap.
   let best = null, failure = null, detail = null;
   const routingIds = primaryRouteIds(base);
@@ -2953,7 +2958,7 @@ function renderHeatingPipes({ primaryPipe, WP, akt, distributorRunning, wpU, mod
   if (WP && model.junctions['supply-tee'] && (akt.length || distributorRunning) && !wpU) {
     const supply = model.connections['wp-lower-supply'], ret = model.connections['wp-lower-return'];
     const a = point(supply.to), b = point(ret.from), sj = model.junctions[supply.via[0]], rj = model.junctions[ret.via[0]];
-    if (model.layoutRouting) {
+    if (model.layoutRoutes) {
       // With the pump off, reverse flow only between tank and tees, including bridges.
       const leg = (id, from, to) => {
         const sign = Math.sign(to.x-from.x);
@@ -3667,7 +3672,7 @@ class WarmwasserSchemaCard extends HTMLElement {
     c.energie = (config.energie || []).filter((e) => e && isEnt(e.entity));
     this._cfg = c;
     this._model = this._baseModel = diagramModel(c);
-    this._layout = config.layout_editor_beta === true && config.layout !== undefined ? layoutDiagramModel(c, this._baseModel) : null;
+    this._layout = config.layout_editor_beta === true && config.layout !== undefined ? layoutDiagramModel(c, this._baseModel, false, this._placementOnly === true) : null;
     this._ents = [...new Set(collect(c, []))];
     this._key = null;
     if (this._hass) this._update();
@@ -3844,7 +3849,7 @@ class WarmwasserSchemaCard extends HTMLElement {
         minY = Math.min(minY, -30 + dy); maxY = Math.max(maxY, unten + dy);
       }
     }
-    const routes = preparePipeRoutes({ model, FM, WP, SPLIT, tankId, fmTempText, fmFlowText, wpPowerText, wpCopText, wpTemperatures, wpStatus, L });
+    const routes = this._placementOnly ? null : preparePipeRoutes({ model, FM, WP, SPLIT, tankId, fmTempText, fmFlowText, wpPowerText, wpCopText, wpTemperatures, wpStatus, L });
     if (model.layoutRouting) ({ minX, minY, maxX, maxY } = layoutViewBox(model, routes, fl.length > 0, !!c.legionellen));
     o += `<svg viewBox="${minX} ${minY} ${maxX - minX} ${maxY - minY}"><defs>`;
     const tempStops = [[0, col(stops[0].wert)],
@@ -4057,6 +4062,9 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   setConfig(config) {
     this._cancelLayoutDrag?.();
     const c = { ...config };
+    if (this._placementDirty && JSON.stringify(c.layout ?? null) === JSON.stringify(this._publishedLayout ?? null)) {
+      if (this._config.layout) c.layout = this._config.layout; else delete c.layout;
+    }
     if (Array.isArray(c.fuehler)) c.fuehler = c.fuehler.map((f) => (Array.isArray(f) ? aufraeumen({ name: f[0], entity: f[1], hoehe: f[2] }) : { ...f }));
     if (c.weiche === true) c.weiche = { anzeigen: true };
     if (c.fm === true) c.fm = { anzeigen: true };
@@ -4133,10 +4141,11 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
 
   /* ---------- Experimentelles Layout ---------- */
   _layoutDe() { return sprache(this._config, this._hass) === 'de'; }
-  _layoutProbe(config) {
+  _layoutProbe(config, placementOnly = this._showRoutes === false) {
     if (!this._hass) return { status: 'unsupported', code: 'no-hass' };
     const card = new WarmwasserSchemaCard();
     try {
+      card._placementOnly = placementOnly;
       card.setConfig(config); card._hass = this._hass;
       const state = card._layout;
       if (state && !['applied', 'none'].includes(state.status))
@@ -4306,7 +4315,8 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   }
   _layoutPreview(config = this._config, prepared = null, dragging = false) {
     if (!this._preview || !this._hass) return;
-    const key = JSON.stringify(config);
+    const key = JSON.stringify(config) + '|' + (this._showRoutes !== false);
+    this._preview._placementOnly = this._showRoutes === false || this._routeDraftInvalid === true;
     if (prepared) {
       for (const field of ['_cfg', '_model', '_baseModel', '_layout', '_ents', '_drawnModel', '_layoutResult']) this._preview[field] = prepared.card[field];
       this._preview._key = null;
@@ -4324,6 +4334,33 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       style.dataset.layoutPreview = ''; style.textContent = 'svg{max-height:none;touch-action:none}';
       root.appendChild(style);
     }
+    const previewStyle = root?.querySelector('style[data-layout-preview]');
+    if (previewStyle) previewStyle.textContent = 'svg{max-height:none;touch-action:none}' +
+      (this._showRoutes === false || this._routeDraftInvalid ? '.w0,.w1,.w2,.w3,.wa{display:none}' : '');
+    const previewSvg = root?.querySelector('svg');
+    previewSvg?.querySelector('[data-placement-ports]')?.remove();
+    if (previewSvg && (this._showRoutes === false || this._routeDraftInvalid)) {
+      const model = this._preview._drawnModel, ns = 'http://www.w3.org/2000/svg';
+      const group = document.createElementNS(ns, 'g');
+      group.setAttribute('data-placement-ports', ''); group.setAttribute('pointer-events', 'none');
+      const failed = this._showRoutes && model?.connections?.[this._failedPipe];
+      if (failed) {
+        const a = diagramPort(model, failed.from), b = diagramPort(model, failed.to);
+        const line = document.createElementNS(ns, 'line');
+        for (const [k,v] of Object.entries({x1:a.x, y1:a.y, x2:b.x, y2:b.y, stroke:'#d32f2f',
+          'stroke-width':2, 'stroke-dasharray':'6 4', 'data-failed-pipe':failed.id})) line.setAttribute(k,v);
+        group.appendChild(line);
+      }
+      const refs = new Set(Object.values(model?.connections || {}).flatMap(c => [c.from, c.to]));
+      for (const ref of refs) {
+        let point; try { point = diagramPort(model, ref); } catch (_) { continue; }
+        if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+        const dot = document.createElementNS(ns, 'circle');
+        for (const [k,v] of Object.entries({cx:point.x, cy:point.y, r:3, fill:'#fff', stroke:failed && [failed.from, failed.to].includes(ref) ? '#d32f2f' : '#146b98', 'stroke-width':1.5})) dot.setAttribute(k,v);
+        group.appendChild(dot);
+      }
+      previewSvg.appendChild(group);
+    }
     this._layoutApplyZoom();
     if (dragging) {
       const id = layoutComponentIds(this._preview._cfg, this._selected)[0];
@@ -4335,8 +4372,18 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       this._layoutHighlight();
     } else this._layoutControls();
   }
+  _checkPlacementResult(result) {
+    this._routeDraftInvalid = !['applied', 'none'].includes(result.status);
+    this._failedPipe = this._routeDraftInvalid ? result.detail?.route : undefined;
+  }
+  _placementNotice(de) {
+    if (!this._showRoutes) return de ? 'Entwurf: Vor dem Speichern Leitungswege anzeigen.' : 'Draft: Show pipe routes before saving.';
+    const id = this._failedPipe ? ' (' + this._failedPipe + ')' : '';
+    return de ? 'Kein freier Leitungsweg' + id + '. Entwurf verschieben oder rückgängig machen.'
+      : 'No clear pipe route' + id + '. Move devices or undo to fix the draft.';
+  }
   _layoutSet(layout, record = true) {
-    const candidate = this._layoutConfig(layout), result = this._layoutProbe(candidate);
+    const candidate = this._layoutConfig(layout), result = this._layoutProbe(candidate, this._showRoutes === false || this._routeDraftInvalid === true);
     // An explicit repair can have an invalid saved predecessor in history.
     // Undo must be able to restore it verbatim, including an orphaned pipe.
     const restoring = !record && layout?.routes && ['route-conflict','invalid-constraint','unknown-route','invalid-routes','route-version'].includes(result.code);
@@ -4355,7 +4402,23 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       else if (this._config.heizkreise) this._config.heizkreise = assign(this._config.heizkreise);
     }
     this._layoutPreview(this._config, !restoring && JSON.stringify(candidate) === JSON.stringify(this._config) ? result : null);
-    this._fire();
+    if (this._showRoutes === false) {
+      this._routeDraftInvalid = true; this._placementDirty = true;
+      this._layoutMessage(this._placementNotice(this._layoutDe()));
+    }
+    else if (restoring && !this._placementDirty) this._fire();
+    else {
+      const routed = this._routeDraftInvalid ? this._layoutProbe(this._config, false) : result;
+      this._checkPlacementResult(routed);
+      if (!this._routeDraftInvalid) {
+        const option = this.shadowRoot?.querySelector('[data-layout-mode] option[value="pipes"]');
+        if (option) option.disabled = false;
+        if (this._placementDirty) { this._layoutPreviewKey = null; this._layoutPreview(); }
+        this._placementDirty = false;
+        this._fire();
+      }
+      else if (this._placementDirty) this._layoutPreview();
+    }
     return true;
   }
   _layoutReason(code, detail) {
@@ -4493,7 +4556,9 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     this._undoButton.disabled = !this._undo.length;
     this._redoButton.disabled = !this._redo.length;
     this._resetButton.disabled = !this._config.layout;
-    this._layoutStatus.textContent = !keys.length
+    this._layoutStatus.textContent = this._placementDirty && this._routeDraftInvalid
+      ? this._placementNotice(de)
+      : !keys.length
       ? (de ? 'Für diese Anlagenkonfiguration ist das Verschieben noch nicht verfügbar.' : 'Moving is not yet available for this system configuration.')
       : probe.result && !['applied', 'none'].includes(probe.result.status) ? this._layoutReason(probe.result.code, probe.result.detail)
       : this._selected ? (() => { const o = this._layoutOrigin(layoutComponentIds(this._preview._cfg, this._selected)[0]); return `${select.selectedOptions[0]?.textContent}: x ${o.x}, y ${o.y}`; })()
@@ -4846,6 +4911,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
       `<button type="button" data-cmd="zoom-reset" class="zoom-level" aria-label="${de ? 'Zoom zurücksetzen' : 'Reset zoom'}"></button>` +
       `<button type="button" data-cmd="zoom-in" aria-label="${de ? 'Vergrößern' : 'Zoom in'}">+</button>` +
       `<button type="button" data-cmd="fullscreen" aria-haspopup="dialog"></button></div>` +
+      `<label><input type="checkbox" data-show-routes checked> ${de ? 'Leitungswege anzeigen' : 'Show pipe routes'}</label>` +
       `<label class="pipe-mode">${de?'Bearbeiten':'Edit'} <select data-layout-mode><option value="devices">${de?'Bauteile':'Devices'}</option><option value="pipes">${de?'Leitungen':'Pipes'}</option></select></label></div>` +
       `<div class="preview"></div><div class="layout-options"><div data-pipe-controls hidden>` +
       `<label>${de?'Leitung':'Pipe'} <select data-pipe-select></select></label>` +
@@ -4873,8 +4939,28 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
     box.querySelector('.preview').appendChild(this._preview);
     this._layoutStatus = box.querySelector('.layout-status');
     this._pipeHost = box.querySelector('[data-pipe-controls]');
+    const routeToggle = box.querySelector('[data-show-routes]');
+    routeToggle.checked = this._showRoutes !== false;
     const mode = box.querySelector('[data-layout-mode]');
+    const updateRouteMode = () => {
+      mode.querySelector('option[value="pipes"]').disabled = this._showRoutes === false || this._routeDraftInvalid === true;
+      if (mode.querySelector('option[value="pipes"]').disabled) { mode.value = 'devices'; this._layoutMode = 'devices'; }
+    };
     mode.value = this._layoutMode || 'devices';
+    updateRouteMode();
+    routeToggle.addEventListener('change', () => {
+      this._cancelLayoutDrag?.();
+      this._showRoutes = routeToggle.checked;
+      if (!this._showRoutes && !this._placementDirty) this._publishedLayout = this._config.layout ? JSON.parse(JSON.stringify(this._config.layout)) : null;
+      if (this._showRoutes && this._placementDirty) {
+        const routed = this._layoutProbe(this._config, false);
+        this._checkPlacementResult(routed);
+      }
+      updateRouteMode();
+      this._layoutPreviewKey = null;
+      this._layoutPreview();
+      if (this._showRoutes && !this._routeDraftInvalid && this._placementDirty) { this._placementDirty = false; this._fire(); }
+    });
     mode.addEventListener('change', () => {
       this._cancelLayoutDrag?.();
       this._layoutMode = mode.value;
@@ -5021,7 +5107,7 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
           this._layoutGuides(snap.guides); this._layoutControls(); return;
         }
         const layout = this._layoutWithDelta(ids, origins, x - origin.x, y - origin.y);
-        const result = this._layoutProbe(this._layoutConfig(layout));
+        const result = this._layoutProbe(this._layoutConfig(layout), this._showRoutes === false || this._routeDraftInvalid === true);
         if (!result || result.status === 'applied' || result.status === 'none') {
           this._layoutPreview(this._layoutConfig(layout), result, true);
           last = { x, y }; this._layoutGuides(snap.guides);
@@ -5074,7 +5160,9 @@ class WarmwasserSchemaCardEditor extends HTMLElement {
   _fire() {
     const cfg = aufraeumen({ ...this._config });
     // Do not clean up or silently drop invalid user constraints during unrelated edits.
-    if (Object.hasOwn(this._config,'layout')) cfg.layout = this._config.layout;
+    if (this._routeDraftInvalid) {
+      if (this._publishedLayout) cfg.layout = this._publishedLayout; else delete cfg.layout;
+    } else if (Object.hasOwn(this._config,'layout')) cfg.layout = this._config.layout;
     // Preserve unknown distributor YAML fields.
     if (Object.prototype.hasOwnProperty.call(this._config, 'verteiler')) cfg.verteiler = this._config.verteiler;
     if (cfg.weiche && cfg.weiche.anzeigen && Object.keys(cfg.weiche).length === 1) cfg.weiche = true;
