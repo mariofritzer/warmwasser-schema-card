@@ -10,7 +10,7 @@
  * Install: copy to /config/www/, add resource /local/warmwasser-schema-card.js (JavaScript module)
  */
 
-const VERSION = '3.3.0';
+const VERSION = '3.4.0-rc.1';
 
 /* ---------- Texte / Texts ---------- */
 const T = {
