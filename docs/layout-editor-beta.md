@@ -153,6 +153,21 @@ oder das YAML korrigieren. Vor einem Downgrade das YAML sichern.
 
 [Tests, Messungen und Grenzen](layout-manual-pipes.md)
 
+### Leitungswege optimieren
+
+Wähle **Leitungswege optimieren**, nachdem du ein gültiges Layout angeordnet
+hast. Der Editor prüft alternative Anschlussseiten und Positionen des
+Umschaltventils. Mit **Auch Frischwassermodul und Heizkreisgruppe verschieben**
+erlaubst du zusätzliche Varianten. Fixierungen, manuell gewählte Anschlüsse
+und gespeicherte Wegpunkte bleiben erhalten.
+
+Die Vorschau vergleicht Länge in SVG-Einheiten, Bögen und Kreuzungen.
+Die [Bewertung](layout-routing-cost.md) berücksichtigt auch Umwege. Die Suche
+ist begrenzt und kann mehrere Sekunden dauern. **Abbrechen** beendet sie oder
+verwirft die Vorschau. **Übernehmen** speichert den Vorschlag im Kartenentwurf.
+**Rückgängig** nimmt alle Änderungen zusammen zurück. Eine übernommene
+Anschlussseite lässt sich unter **Anschlüsse** wieder auf **Auto** stellen.
+
 ### Format
 
 **Vor einem Versionswechsel die YAML-Konfiguration sichern.** Während der Beta
@@ -435,6 +450,19 @@ between consecutive anchors and defaults to the first span. A bridge does not
 create a junction. If a port changes or a circuit disappears, the editor keeps
 the saved data. Select the affected pipe and reset it individually or correct
 the YAML. Back up your YAML before downgrading.
+
+### Optimize pipe routes
+
+Choose **Optimize pipe routes** after arranging a valid layout. The editor
+tries alternative port sides and diverter valve positions. Enable **Also move
+the fresh water module and heating group** to try additional placements.
+Locks, manual port choices and saved waypoints are preserved.
+
+The preview compares length in SVG units, bends and crossings. Scoring also
+accounts for detours. The search checks a limited set of options and may take
+several seconds. **Cancel** stops the search or discards the preview.
+**Accept** updates the card draft. **Undo** reverts the entire change in one
+step. You can set an accepted port side back to **Auto** in the port controls.
 
 ### Format
 

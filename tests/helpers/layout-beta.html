@@ -491,6 +491,55 @@
 
 
     }
+    async function optimizationTests(check) {
+      // Side-by-side tanks with a common return, as discussed in issue #1.
+      install(base('getrennt', {
+        wp: { ...source('sole').wp, ventil_position: 'vorlauf', ruecklauf_anbindung: 'gemeinsam', wmz: 'sensor.meter' },
+        heizkreise: [{ name: 'Heizkreis', darstellung: 'einfach', typ: 'fussboden', pumpe: 'sensor.hk',
+          wmz: 'sensor.energy', vorlauf_soll: 'sensor.target', raum: 'sensor.room', vorlauf: 'sensor.flow' }],
+        fuehler: [{ name: 'Puffer oben', entity: 'sensor.top', hoehe: 62 },
+          { name: 'Puffer unten', entity: 'sensor.bottom', hoehe: 99 }],
+        layout: { version: 2, components: { wp: { x: -250, y: 150 }, 'hot-tank': { x: 380, y: 203 } } }
+      }));
+      const find = name => editor.shadowRoot.querySelector('[data-optimize' + name + ']');
+      const cmd = name => editor.shadowRoot.querySelector('[data-cmd="' + name + '"]').click();
+      const before = JSON.stringify(config.layout);
+      const bridges = view => Object.values(view._drawnModel.layoutRoutes)
+        .reduce((n,r) => n + r.crossings.filter(c => c.bridge).length, 0);
+      const initial = bridges(card);
+      let changes = 0;
+      editor.addEventListener('config-changed', () => changes++);
+      cmd('fullscreen');
+      check('moving additional devices is opt-in', !find('-move').checked);
+      find('').click();
+      find('-cancel').click();
+      await nextFrame();
+      check('cancel during search does not create a preview', !changes && find('-accept').hidden && !find('').hidden);
+      find('-move').click();
+      const propose = async () => {
+        find('').click();
+        const start = performance.now();
+        while (!find('-accept')?.getClientRects().length || find('-accept').disabled) {
+          if (performance.now() - start > 45000) throw new Error('No optimization preview: ' + editor._layoutStatus.textContent);
+          await nextFrame();
+        }
+      };
+      await propose();
+      check('preview reduces bridges without publishing', bridges(editor._preview) < initial &&
+        changes === 0 && JSON.stringify(config.layout) === before);
+      find('-cancel').click();
+      check('cancel restores the original routes', bridges(editor._preview) === initial && changes === 0);
+      if (!find('-move').checked) find('-move').click();
+      await propose();
+      const proposed = bridges(editor._preview);
+      find('-accept').click();
+      check('accept publishes the preview once', changes === 1 && bridges(card) === proposed &&
+        config.layout.components.wp.x === -250 && config.layout.components['hot-tank'].x === 380);
+      cmd('undo');
+      check('one undo restores the entire original layout', JSON.stringify(config.layout) === before);
+      cmd('fullscreen');
+    }
+
     async function selftest() {
       const out = [], check = (name, ok, detail = '') => { out.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' ' + detail : ''}`); document.getElementById('result').textContent = 'PROGRESS ' + out.join(' | '); };
       install(base('getrennt'));
@@ -646,6 +695,7 @@
       }
       await interactionTests(check);
       await pipeInteractionTests(check);
+      await optimizationTests(check);
       document.getElementById('result').textContent = 'RESULT ' + out.join(' | ');
     }
     // ?zoom=<steps> clicks + (positive) or − (negative) (for screenshots).
